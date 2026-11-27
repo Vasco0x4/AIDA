@@ -71,7 +71,7 @@ run_python() {
 # status
 # ------------------------------------------------------------------------------
 
-SERVICE_CONTAINERS=(aida_caddy aida_frontend aida_backend aida_postgres aida_docker_proxy aida-pentest)
+SERVICE_CONTAINERS=(aida_caddy aida_frontend aida_backend aida_postgres aida_docker_proxy aida_runner aida-pentest)
 
 describe_container() {
     local name=$1 state health

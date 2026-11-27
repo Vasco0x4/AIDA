@@ -16,6 +16,7 @@ from config import settings
 from database import SessionLocal, init_db
 from api import assessments, cards, recon, sections, containers, folders, global_commands, search, system, credentials, websocket, workspace, pending_commands, context_documents, source_code, auth, reports, timeline, notifications, templates, users, api_keys, asvs_requirements
 from api import llm as llm_settings
+from api import agent_container
 from api import commands
 from api.commands import global_router as commands_global_router
 from api.auth import announce_setup_code
@@ -155,6 +156,12 @@ app.include_router(
 # Settings › AI: provider keys (write-only), budgets, gateway tokens, usage.
 app.include_router(
     llm_settings.router,
+    prefix=settings.API_V1_PREFIX,
+    dependencies=[Depends(require_admin)],
+)
+# Agent containers of the web console, made by aida-runner.
+app.include_router(
+    agent_container.router,
     prefix=settings.API_V1_PREFIX,
     dependencies=[Depends(require_admin)],
 )
