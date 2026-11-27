@@ -16,6 +16,7 @@ from .timeline_event import TimelineEvent
 from .notification_config import NotificationConfig
 from .api_key import ApiKey
 from .asvs_requirement import AsvsRequirement
+from .llm import LlmAssessmentPolicy, LlmGatewayToken, LlmProvider, LlmSettings, LlmUsage
 
 __all__ = [
     "Assessment",
@@ -33,5 +34,10 @@ __all__ = [
     "NotificationConfig",
     "ApiKey",
     "AsvsRequirement",
+    "LlmAssessmentPolicy",
+    "LlmGatewayToken",
+    "LlmProvider",
+    "LlmSettings",
+    "LlmUsage",
 ]
 

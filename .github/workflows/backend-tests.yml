@@ -1,7 +1,8 @@
 name: Backend tests
 
 # pytest: MCP auth rules for API keys, per-key MCP client contexts (agents
-# on different assessments side by side), and the host helper's /launch.
+# on different assessments side by side), the LLM gateway against a fake
+# provider (no network), and the host helper's /launch.
 
 on:
   pull_request:

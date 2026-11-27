@@ -18,12 +18,14 @@ import {
   FolderOpen,
   Bell,
   Key,
+  Cpu,
 } from '../components/icons';
 import apiClient from '../services/api';
 import workspaceService from '../services/workspaceService';
 import notificationService from '../services/notificationService';
 import { useTheme } from '../contexts/ThemeContext';
 import McpAccessSection from '../components/common/McpAccessSection';
+import AiSettingsSection from '../components/settings/AiSettingsSection';
 import { useSetting } from '../hooks/useSetting';
 
 // Backend root for the API docs links, derived from the configured API base so
@@ -506,6 +508,7 @@ const Settings = () => {
 
   const tabs = [
     { id: 'general', label: 'General', icon: SettingsIcon },
+    { id: 'ai', label: 'AI', icon: Cpu },
     { id: 'tools', label: 'Tools', icon: Terminal },
     { id: 'notifications', label: 'Notifications', icon: Bell },
     { id: 'mcp', label: 'MCP Access', icon: Key },
@@ -1390,6 +1393,9 @@ const Settings = () => {
             </div>
           </div>
         )}
+
+        {/* TAB: AI */}
+        {activeTab === 'ai' && <AiSettingsSection />}
 
         {/* TAB: MCP ACCESS */}
         {activeTab === 'mcp' && <McpAccessSection />}
