@@ -7,6 +7,7 @@ import MainLayout from './components/layout/MainLayout';
 import Dashboard from './pages/Dashboard';
 import Assessments from './pages/Assessments';
 import AssessmentDetail from './pages/AssessmentDetail';
+import AgentConsole from './pages/AgentConsole';
 import Commands from './pages/Commands';
 import Settings from './pages/Settings';
 import Users from './pages/Users';
@@ -63,6 +64,7 @@ function App() {
                     <Route index element={<Dashboard />} />
                     <Route path="assessments" element={<Assessments />} />
                     <Route path="assessments/:id" element={<AssessmentDetail />} />
+                    <Route path="assessments/:id/agent" element={<AgentConsole />} />
                     <Route path="commands" element={<Commands />} />
                     <Route path="users" element={<Users />} />
                     <Route path="settings" element={<Settings />} />

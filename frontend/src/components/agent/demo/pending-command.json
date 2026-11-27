@@ -1,0 +1,18 @@
+{
+  "id": 9001,
+  "assessment_id": 1,
+  "command": "sqlmap -u \"https://shop.acme.test/api/v1/products?category=1\" -p category --batch --level 2 --risk 1 --dbms postgresql",
+  "phase": "agent",
+  "command_type": "shell",
+  "matched_keywords": [
+    "sqlmap"
+  ],
+  "status": "pending",
+  "resolved_by": null,
+  "rejection_reason": null,
+  "resolved_at": null,
+  "execution_result": null,
+  "created_at": "2026-11-27T13:05:41",
+  "timeout_seconds": 300,
+  "assessment_name": "Acme Corp"
+}
