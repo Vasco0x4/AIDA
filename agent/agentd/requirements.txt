@@ -1,0 +1,5 @@
+# aida-agentd, installed in its own venv (/opt/aida-agentd/venv) by
+# agent/Dockerfile. The image's Python is 3.10 (Ubuntu 22.04): websockets 17
+# needs 3.11, so it stays on 16.x.
+claude-agent-sdk==0.2.189
+websockets==16.1.1

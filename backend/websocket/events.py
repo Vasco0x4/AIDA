@@ -52,6 +52,11 @@ class EventType(str, Enum):
     FOLDER_UPDATED = "folder_updated"
     FOLDER_DELETED = "folder_deleted"
 
+    # Agent console (aida-agentd): a stored agent_events row, and the
+    # session status (same object as GET /api/assessments/{id}/agent/session)
+    AGENT_EVENT = "agent_event"
+    AGENT_STATUS = "agent_status"
+
     # System events
     SYSTEM_STATUS_CHANGED = "system_status_changed"
     ERROR = "error"

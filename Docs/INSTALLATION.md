@@ -266,7 +266,7 @@ For Claude Desktop, Gemini CLI, ChatGPT Desktop, Antigravity or any MCP client:
    | ChatGPT Desktop | macOS `~/Library/Application Support/ChatGPT/mcp_config.json` |
    | Antigravity | MCP settings in the UI |
 
-3. Restart the client, paste the preprompt from [`PrePrompt.txt`](PrePrompt.txt), then say: `Load assessment "MyTarget" and start it`.
+3. Restart the client, paste the preprompt from [`PrePrompt.txt`](../backend/prompts/PrePrompt.txt), then say: `Load assessment "MyTarget" and start it`.
 
 Clients that speak MCP over HTTP can skip the local server and use an API key instead: see [HTTP transport](MCP_TOOLS.md#http-optional-remote-capable).
 

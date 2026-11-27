@@ -413,7 +413,7 @@ Container name and workspace mount are configurable in **Settings → Container*
 | [**Installation Guide**](INSTALLATION.md) | Setup AIDA — Claude Code, Kimi, and other clients |
 | [**MCP Tools Reference**](MCP_TOOLS.md) | Complete list of AI-available tools |
 | [**Architecture**](ARCHITECTURE.md) | Technical deep dive into AIDA |
-| [**PrePrompt**](PrePrompt.txt) | AI behavior guidelines |
+| [**PrePrompt**](../backend/prompts/PrePrompt.txt) | AI behavior guidelines |
 
 ---
 

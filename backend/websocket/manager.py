@@ -87,13 +87,16 @@ class ConnectionManager:
             total_connections=len(self.active_connections)
         )
 
-    async def broadcast(self, event: dict, assessment_id: int = None):
+    async def broadcast(self, event: dict, assessment_id: int = None, include_global: bool = True):
         """
         Broadcast an event to all or specific connections
 
         Args:
             event: The event data to broadcast (must be JSON serializable)
             assessment_id: If provided, only broadcast to connections subscribed to this assessment
+            include_global: With assessment_id, also send it to the global
+                connections (default). False for chatty per-assessment
+                streams such as the agent console's events.
         """
         # Serialize event to JSON
         message = json.dumps(event)
@@ -102,7 +105,9 @@ class ConnectionManager:
         if assessment_id is not None:
             # Broadcast to assessment-specific connections + global connections
             # Global connections (e.g. /commands page) must receive all events
-            target_connections = self.assessment_connections.get(assessment_id, set()) | self.global_connections
+            target_connections = set(self.assessment_connections.get(assessment_id, set()))
+            if include_global:
+                target_connections |= self.global_connections
             logger.debug(
                 "Broadcasting to assessment",
                 event_type=event.get("type"),

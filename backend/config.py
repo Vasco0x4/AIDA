@@ -42,6 +42,12 @@ class Settings(BaseSettings):
     # f"{AGENT_CONTAINER_PREFIX}{assessment_id}". When one is running, the
     # assessment's commands execute there instead of the shared container.
     AGENT_CONTAINER_PREFIX: str = "aida-agent-"
+    # The backend as agent containers reach it: the alias it has on each
+    # assessment's network. The gateway is at /llm, the MCP server at /mcp.
+    AGENT_BACKEND_URL: str = "http://aida-backend:8000"
+    # How long POST /api/assessments/{id}/agent/session waits for the
+    # container's aida-agentd to connect.
+    AGENTD_CONNECT_TIMEOUT: float = 60.0
     COMMAND_TIMEOUT: int = 300  # seconds (5 minutes default)
 
     # Deployment mode — "container" (default, exec in aida-pentest via docker)

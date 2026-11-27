@@ -10,6 +10,11 @@
 # fallback (or with --rebuild).
 #
 #   - Claude Code (npm) + Node.js
+#   - aida-agentd, the main process: it connects out to the AIDA backend
+#     and runs the web console's sessions with the Agent SDK, on the same
+#     Claude Code as the terminal mode
+#   - a frozen policy for Claude Code (/etc/claude-code/managed-settings.json)
+#     and aida-hook, which logs every Bash command in Command History
 #   - tmux: the Claude session survives detach / terminal close
 #   - non-root user `aida`, without sudo or any setuid binary: the agent
 #     can't become root or change the system (`pip install --user` works)
@@ -81,7 +86,34 @@ ENV DISABLE_AUTOUPDATER=1
 ENV TERM=xterm-256color
 
 # -----------------------------------------------------------------------------
-# 5. Lock down: no setuid/setgid binaries (su, passwd, mount...), so nothing
+# 5. aida-agentd (Agent SDK daemon) and the frozen policy. Everything here
+#    belongs to root: the agent can read it, not change it.
+# -----------------------------------------------------------------------------
+COPY agentd/requirements.txt /opt/aida-agentd/requirements.txt
+# The SDK wheel bundles its own Claude Code binary (~380 MB): removed, so
+# aida-agentd runs the npm one above, the same version as the terminal.
+RUN python3 -m venv /opt/aida-agentd/venv \
+    && /opt/aida-agentd/venv/bin/pip install --no-cache-dir --upgrade pip \
+    && /opt/aida-agentd/venv/bin/pip install --no-cache-dir -r /opt/aida-agentd/requirements.txt \
+    && rm -f "$(/opt/aida-agentd/venv/bin/python -c 'import claude_agent_sdk, os; print(os.path.dirname(claude_agent_sdk.__file__))')/_bundled/claude"
+COPY agentd/aida_agentd /opt/aida-agentd/aida_agentd
+RUN echo /opt/aida-agentd > "$(/opt/aida-agentd/venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/aida-agentd.pth" \
+    && /opt/aida-agentd/venv/bin/python -I -c "import aida_agentd.session"
+COPY aida-agentd aida-hook /usr/local/bin/
+# Loaded by every Claude Code process, Agent SDK sessions included (even
+# with setting_sources=[]): the PostToolUse hook, WebSearch denied, no
+# WebFetch preflight, managed hooks only.
+COPY managed-settings.json /etc/claude-code/managed-settings.json
+RUN chmod 0755 /usr/local/bin/aida-agentd /usr/local/bin/aida-hook \
+    && chmod 0644 /etc/claude-code/managed-settings.json \
+    && chmod 0755 /etc/claude-code \
+    && chown -R root:root /opt/aida-agentd /etc/claude-code \
+    && find /opt/aida-agentd -name '__pycache__' -prune -o -type f -exec chmod a+r,go-w {} +
+# Version of the backend <-> aida-agentd protocol this image speaks.
+LABEL aida.agentd="1"
+
+# -----------------------------------------------------------------------------
+# 6. Lock down: no setuid/setgid binaries (su, passwd, mount...), so nothing
 #    in the container can switch to root. With --cap-drop ALL --cap-add
 #    NET_RAW, no process here, root included, holds more than NET_RAW.
 # -----------------------------------------------------------------------------
@@ -93,6 +125,8 @@ LABEL aida.sandbox="2"
 USER aida
 WORKDIR /workspace
 
-# Keep the container alive — Claude runs in a tmux session started by
-# `docker exec`, and the backend's execute() tool also uses `docker exec`.
-CMD ["sleep", "infinity"]
+# aida-agentd keeps the container alive, with or without a session. The
+# terminal mode still runs Claude in a tmux session started by `docker exec`,
+# and the backend's execute() tool also uses `docker exec`. Without
+# AIDA_BACKEND_URL / AIDA_AGENT_KEY (older `aida run`) it just waits.
+CMD ["aida-agentd"]

@@ -88,8 +88,9 @@ console = Console()
 # Configuration
 AIDA_ROOT = Path(__file__).parent.absolute()
 AIDA_CONFIG_DIR = AIDA_ROOT / ".aida"
-PREPROMPT_FILE = AIDA_ROOT / "Docs" / "PrePrompt.txt"
-PREPROMPT_ASVS_FILE = AIDA_ROOT / "Docs" / "PrePrompt-ASVS.txt"
+# In the backend's build context: the backend also builds the agents' prompt.
+PREPROMPT_FILE = AIDA_ROOT / "backend" / "prompts" / "PrePrompt.txt"
+PREPROMPT_ASVS_FILE = AIDA_ROOT / "backend" / "prompts" / "PrePrompt-ASVS.txt"
 MCP_SERVER_PATH = AIDA_ROOT / "backend" / "mcp" / "aida_mcp_server.py"
 MCP_CONFIG_FILE = AIDA_CONFIG_DIR / "mcp-config.json"
 SESSION_FILE = AIDA_CONFIG_DIR / "session"
@@ -656,7 +657,7 @@ def show_cli_not_found():
 @click.option("-a", "--assessment", help="Load specific assessment")
 @click.option("-m", "--model", default=None, help="Model to use (optional, uses CLI default if not specified)")
 @click.option("--permission-mode", default=None, help=f"Permission mode for Claude Code: auto, default, dontAsk, acceptEdits, bypassPermissions, plan (default: {DEFAULT_PERMISSION})")
-@click.option("--preprompt", type=click.Path(exists=False), help="Path to custom preprompt file (default: Docs/PrePrompt.txt)")
+@click.option("--preprompt", type=click.Path(exists=False), help="Path to custom preprompt file (default: backend/prompts/PrePrompt.txt)")
 @click.option("--base-url", help="Custom API base URL (Claude Code only)")
 @click.option("--api-key", help="API authentication token (Claude Code only)")
 @click.option("--no-mcp", is_flag=True, help="Disable MCP server")
@@ -1678,37 +1679,29 @@ def _find_agent_container(assessment: str) -> str:
     sys.exit(1)
 
 
-def build_agent_preprompt(preprompt: Optional[str], assessment: dict, container: str,
-                          backend_url: str, token: str) -> str:
-    """System prompt for Claude inside the agent container."""
+def fetch_agent_system_prompt(preprompt: Optional[str], assessment_id: int,
+                              backend_url: str, token: str) -> str:
+    """System prompt for Claude inside the agent container, built by the backend
+    (the same as the web console's sessions). --preprompt replaces its base."""
+    body = {}
     if preprompt:
         path = Path(preprompt).expanduser().resolve()
         if not path.is_file():
             console.print(f"[red]✗ Preprompt file not found: {path}[/red]\n")
             sys.exit(1)
-        content = path.read_text()
-    elif (fetch_assessment_methodology(assessment["assessment_id"], backend_url, token) == "asvs"
-          and PREPROMPT_ASVS_FILE.exists()):
-        content = PREPROMPT_ASVS_FILE.read_text()
-    else:
-        content = PREPROMPT_FILE.read_text()
-
-    name = assessment["assessment_name"]
-    return content + f"""
-
-## **Assessment Loaded**
-
-**{name}** (ID: {assessment["assessment_id"]}) - Container: {container}
-
-You are running inside this assessment's dedicated container. Your own Bash and file tools,
-and the AIDA `execute()` / `python_exec()` / `http_request()` tools, all run in this same
-sandbox. The workspace is `{assessment["container_path"]}` (your current directory).
-There is no sudo: install missing Python tools with `pip install --user` (their commands
-land in ~/.local/bin, already on PATH). System packages can't be installed: if a tool you
-need is missing, say so instead of looking for a way around it.
-The AIDA MCP server is bound to this assessment only (other assessments are not visible).
-Start by calling `load_assessment(name="{name}")` to read its scope, findings and history.
-"""
+        body["base_prompt"] = path.read_text()
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            r = client.post(f"{backend_url}/assessments/{assessment_id}/agent/system-prompt",
+                            headers={"Authorization": f"Bearer {token}"}, json=body)
+    except httpx.HTTPError as e:
+        console.print(f"[red]✗ Could not get the agent's system prompt from the backend: {e}[/red]\n")
+        sys.exit(1)
+    if r.status_code != 200:
+        console.print(f"[red]✗ Could not get the agent's system prompt ({r.status_code}): {r.text}[/red]")
+        console.print("  → is the backend up to date? [cyan]aida update[/cyan]\n")
+        sys.exit(1)
+    return r.json()["system_prompt"]
 
 
 @click.group()
@@ -1779,7 +1772,7 @@ def agent_run(assessment, prompt, yes, model, permission_mode, preprompt, resume
         home = f"/home/{AGENT_USER}/.aida"
         _write_agent_file(container, f"{home}/mcp.json", json.dumps(mcp_config, indent=2))
         _write_agent_file(container, f"{home}/system-prompt.md",
-                          build_agent_preprompt(preprompt, info, container, backend_url, token))
+                          fetch_agent_system_prompt(preprompt, assessment_id, backend_url, token))
 
         env = {"AIDA_KEEP_SHELL": "1"}
         if yes:

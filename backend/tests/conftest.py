@@ -65,11 +65,23 @@ def _schema():
 @pytest.fixture(autouse=True)
 def _clean_tables(_schema):
     yield
+    from sqlalchemy.exc import OperationalError
+
     names = ", ".join(t.name for t in reversed(Base.metadata.sorted_tables))
-    with engine.begin() as conn:
-        # No RESTART IDENTITY: the HTTP MCP app caches client contexts by
-        # API key id, and ids are never reused in a real database either.
-        conn.execute(text(f"TRUNCATE {names} CASCADE"))
+    for attempt in range(5):
+        try:
+            with engine.begin() as conn:
+                # No RESTART IDENTITY: the HTTP MCP app caches client contexts by
+                # API key id, and ids are never reused in a real database either.
+                conn.execute(text(f"TRUNCATE {names} CASCADE"))
+            return
+        except OperationalError:
+            # A served backend (agentd tests) may still be finishing a query:
+            # TRUNCATE then loses a deadlock. Try again.
+            if attempt == 4:
+                raise
+            import time
+            time.sleep(0.3)
 
 
 @pytest.fixture
@@ -223,3 +235,40 @@ def fake_provider():
     llm_http.set_upstream_transport(httpx.MockTransport(provider.handler))
     yield provider
     llm_http.set_upstream_transport(None)
+
+
+# --- aida-agentd ------------------------------------------------------------------
+
+
+@pytest.fixture(scope="session")
+def agentd_server(_schema):
+    """The backend served by a real uvicorn: WebSockets, timers and the hub
+    live in its own event loop (see agentd_support.py)."""
+    from agentd_support import BackendServer
+
+    server = BackendServer().start()
+    yield server
+    server.stop()
+
+
+@pytest.fixture
+def backend(agentd_server):
+    """agentd_server with a fake container provider and a clean agentd state."""
+    from agentd_support import FakeContainers
+    from services.agentd import auth as agent_auth
+    from services.agentd import containers
+    from services.agentd.approvals import approvals
+    from services.agentd.hub import hub
+
+    fake = FakeContainers()
+    containers.set_agent_containers(fake)
+    agentd_server.containers = fake
+    yield agentd_server
+    agentd_server.call(approvals.shutdown())
+    agentd_server.call(hub.close_all())
+    # Let the server finish the disconnections (they read the database).
+    import time
+    time.sleep(0.3)
+    hub.live.clear()
+    agent_auth.clear_cache()
+    containers.set_agent_containers(containers.DockerAgentContainers())
