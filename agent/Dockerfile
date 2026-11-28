@@ -2,12 +2,12 @@
 # AIDA Agent Container
 # The aida-pentest toolbox plus Claude Code, so the agent runs *inside* the
 # sandbox instead of on the host. One container is created per assessment by
-# `aida run <assessment>` (see aida.py).
+# aida-runner (runner/aida_runner.py), for the web console and `aida run`.
 #
 # Published as vasco0x4/aida-agent (amd64 + arm64) by
 # .github/workflows/docker-publish.yml, FROM the aida-pentest image of the
-# same version; `aida run` downloads it and only builds this file as a
-# fallback (or with --rebuild).
+# same version; aida-runner downloads it, and `aida run` only builds this
+# file as a fallback (or with --rebuild).
 #
 #   - Claude Code (npm) + Node.js
 #   - aida-agentd, the main process: it connects out to the AIDA backend
@@ -57,10 +57,10 @@ RUN if ! getent group "${AIDA_GID}" >/dev/null; then groupadd -g "${AIDA_GID}" a
     && useradd -m -u "${AIDA_UID}" -g "${AIDA_GID}" -s /bin/bash aida \
     && mkdir -p /home/aida/.claude /home/aida/.aida /workspace \
     && chown -R "aida:${AIDA_GID}" /home/aida /workspace
-# `aida run` reads these to tell whether the agent user matches yours (Linux).
+# The uid/gid of the agent user (Linux: `aida run --rebuild` builds with yours).
 LABEL aida.uid="${AIDA_UID}" aida.gid="${AIDA_GID}"
 
-# nmap needs raw sockets for SYN/OS scans. `aida run` starts the container
+# nmap needs raw sockets for SYN/OS scans. aida-runner starts the container
 # with --cap-drop ALL --cap-add NET_RAW, so NET_RAW is the only capability
 # a file can grant here (any user may already bind ports < 1024 in a
 # container). This is also why the container doesn't use no-new-privileges:
@@ -78,7 +78,7 @@ COPY tmux.conf /etc/tmux.conf
 RUN chmod 0755 /usr/local/bin/aida-claude
 
 # Claude Code keeps credentials, settings and .claude.json under this dir.
-# `aida run` mounts a volume of the assessment's own here
+# aida-runner mounts a volume of the assessment's own here
 # (aida-agent-claude-<id>): logins, settings and conversations are never
 # shared between assessments.
 ENV CLAUDE_CONFIG_DIR=/home/aida/.claude
@@ -118,8 +118,8 @@ LABEL aida.agentd="1"
 #    NET_RAW, no process here, root included, holds more than NET_RAW.
 # -----------------------------------------------------------------------------
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
-# `aida run` checks this to refuse images made for older, looser settings
-# (sudo, nmap needing NET_ADMIN). Bump it with AGENT_SANDBOX_VERSION in aida.py.
+# aida-runner checks this to refuse images made for older, looser settings
+# (sudo, nmap needing NET_ADMIN). Bump it with SANDBOX_VERSION in runner/aida_runner.py.
 LABEL aida.sandbox="2"
 
 USER aida

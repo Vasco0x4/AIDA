@@ -104,7 +104,7 @@ Then open **https://localhost:31337**, continue past the self-signed certificate
 
 ### Launch the Agent
 
-Create an assessment in the web UI, then click **Launch agent**: a terminal opens with Claude Code running inside the assessment's own container (it only needs Docker, and only sees that assessment). Or run it yourself:
+Pick your model provider in **Settings › AI**, create an assessment, then click **Launch agent** → **Open console**: the agent runs inside the assessment's own container (it only sees that assessment), and you follow it and approve its commands from the web. Or take the same session in a terminal:
 
 ```bash
 # Claude Code inside the assessment's own container — one per assessment, side by side
@@ -115,7 +115,7 @@ aida --assessment "target-corp"
 aida --assessment "target-corp" --cli codex
 ```
 
-The first `aida run` downloads the agent image. Each assessment's container asks you to log in to Claude once, since logins are never shared between assessments. Detach with `Ctrl-b d`: the agent keeps working, and `aida run` re-attaches.
+The first launch downloads the agent image. The model goes through AIDA's gateway, so the container never holds your provider key. Detach with `Ctrl-b d`: the agent keeps working, and `aida run` re-attaches.
 
 `aida stop` · `aida update` · `aida status` · `aida doctor` when something is off.
 

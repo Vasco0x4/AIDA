@@ -82,8 +82,8 @@ const LaunchAgentMenu = ({ assessmentId, assessmentName }) => {
           <div className="mt-3 pt-3 border-t border-neutral-200 dark:border-neutral-700">
             <div className="text-xs font-medium text-neutral-800 dark:text-neutral-200 mb-0.5">Open in terminal</div>
             <p className="mb-2 text-[11px] leading-snug text-neutral-500 dark:text-neutral-400">
-              Claude Code in a terminal (<code className="font-mono">aida run</code>), in the same container.
-              The first launch downloads the agent image and asks you to log in to AIDA and Claude.
+              Claude Code in a terminal (<code className="font-mono">aida run</code>), on the same container and session:
+              the console shows it in the terminal until you quit Claude or take it back. The first launch asks you to log in to AIDA.
             </p>
             <TerminalLaunch host={host} />
           </div>

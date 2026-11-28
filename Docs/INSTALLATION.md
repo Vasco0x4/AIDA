@@ -113,57 +113,58 @@ In every case, first create an assessment in the web UI.
 
 ### Agent containers: Claude Code inside the sandbox
 
-`aida run` gives each assessment its **own container** and runs **Claude Code inside it**. Claude's own Bash and file tools, and the AIDA `execute()` / `python_exec()` / `http_request()` tools, all run in the same sandbox: nothing executes on your host. Claude Code ships in the image, so there is nothing else to install.
+Each assessment gets its **own container** with **Claude Code inside it**. Claude's own Bash and file tools, and the AIDA `execute()` / `python_exec()` / `http_request()` tools, all run in the same sandbox: nothing executes on your host. `aida-runner`, the only AIDA component allowed to create containers, makes it from a fixed template.
 
-**From the web UI:** open the assessment and click **Launch agent** → **Open in terminal**. A terminal opens on the AIDA machine running `aida run "<assessment>"`. If the button isn't there (the UI is opened from another machine, or the AIDA helper isn't running), the menu shows the command to copy instead.
+Claude reaches the model through AIDA's LLM gateway: first pick a provider and save its key in **Settings › AI** (Anthropic, OpenRouter, DeepInfra or any Anthropic-compatible endpoint). The container never holds the key, and each assessment has a hard budget.
+
+**From the web UI:** open the assessment, then **Launch agent** → **Open console**. Give the agent its task and follow its work live: its commands follow your command settings (open, filter or closed), or ask for everything; you approve them in the thread, change the model, interrupt or stop it. **Open in terminal** opens the same session in a terminal on the AIDA machine (`aida run "<assessment>"`); if the button isn't there (the UI is opened from another machine, or the AIDA helper isn't running), the menu shows the command to copy instead.
 
 **From a terminal:**
 
 ```bash
-aida run "target-corp"            # create/start the container, launch Claude, attach
+aida run "target-corp"            # take the assessment's agent session in Claude Code, attach
+aida run "target-corp" --new      # a new session instead of the current one
 aida run "target-corp" --yes      # no permission prompts (Claude is sandboxed)
-aida run "target-corp" --continue # resume the last conversation
 aida shell "target-corp"          # shell in the same container
 aida ps                           # list agent containers
 aida stop "target-corp"           # stop (files and installed tools kept)
-aida rm "target-corp"             # remove container + network (workspace kept)
+aida rm "target-corp"             # remove container, network and Claude volume (workspace kept)
 ```
 
-Claude runs in a tmux session: **detach with `Ctrl-b d`** and it keeps working; `aida run` (or Launch agent) re-attaches. When Claude exits you land in a shell inside the container (`aida-claude` restarts it).
+**One session, two places.** The web console and the terminal share the assessment's session, one at a time. `aida run` takes it (if the web agent is working, it asks first: take it over, or start a new session) and the console shows it **In the terminal**. Quit Claude and leave the shell to give it back; **detach with `Ctrl-b d`** to keep it in the terminal (`aida run` re-attaches), or click **Take back** in the console. Every Bash command, from the web or the terminal, lands in Command History.
 
-**Several assessments at once.** Each agent only sees its own assessment, so you can run one per assessment side by side: `aida run "client-a"` in one terminal, `aida run "client-b"` in another. Findings, recon and commands always land in the right assessment.
+**Several assessments at once.** Each agent only sees its own assessment, so you can run one per assessment side by side. Findings, recon and commands always land in the right assessment.
 
 **What each assessment gets**
 
 | | |
 |--|--|
-| Container | `aida-agent-<id>`, image `vasco0x4/aida-agent` (aida-pentest tools + Claude Code), non-root user `aida` without sudo |
+| Container | `aida-agent-<id>`, image `vasco0x4/aida-agent` (aida-pentest tools, Claude Code and `aida-agentd`), non-root user `aida` without sudo |
 | Privileges | only the `NET_RAW` capability, so nmap SYN and OS scans work. The image has no setuid binary, so no process in the container can become root or hold more. System packages can't be installed; `pip install --user` works |
 | Resources | at most 4 GB of memory, 2 CPUs and 2048 processes. Change them with `AIDA_AGENT_MEMORY`, `AIDA_AGENT_CPUS` and `AIDA_AGENT_PIDS_LIMIT` (empty = no limit) |
-| Claude config | its own volume `aida-agent-claude-<id>` (login, settings, conversations), never shared with another assessment |
+| Claude config | its own volume `aida-agent-claude-<id>` (settings and conversations), shared by the console and the terminal, never by another assessment |
+| Model | through AIDA's gateway, with a token per session, revoked when the session ends |
+| Policy | fixed in the image (`/etc/claude-code/managed-settings.json`): Bash commands logged, WebSearch off, only AIDA's hooks |
 | Workspace | only this assessment's folder (`~/.aida/workspaces/<name>`), mounted at the same path as in `aida-pentest` |
-| Network | its own bridge `aida-agent-net-<id>`: internet access, the AIDA backend reachable as `aida-backend`, but no access to postgres, the docker proxy or other assessments |
-| MCP | HTTP transport with an `agent` API key bound to this assessment (cached in `.aida/agents/<id>.key`): the agent can't load, list or create any other assessment |
+| Network | its own bridge `aida-agent-net-<id>`: internet access and the AIDA backend reachable as `aida-backend` |
+| MCP | HTTP transport with an `agent` API key bound to this assessment, made with the container: the agent can't load, list or create any other assessment |
 
 While an assessment's agent container is running, its `execute()` commands run there instead of the shared `aida-pentest` container.
 
-**Claude login.** Each assessment's container keeps its own Claude Code login and settings, so an agent can't read another assessment's credentials or leave hooks that would run there. The first `aida run` of an assessment shows the login screen. Alternatively, export `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) before `aida run`: they're forwarded to Claude at launch and never stored in the container. `aida rm X` deletes that login along with the container.
-
-**The agent image.** The first `aida run` downloads `vasco0x4/aida-agent` (amd64 and arm64; it shares most of its layers with `aida-pentest`, already on your machine). `aida start` / `aida update` keep it up to date once you have it, and it's republished weekly with the latest Claude Code.
+**The agent image.** `aida-runner` downloads `vasco0x4/aida-agent` the first time (amd64 and arm64; it shares most of its layers with `aida-pentest`, already on your machine). `aida start` / `aida update` keep it up to date once you have it, and it's republished weekly with the latest Claude Code.
 
 | | |
 |--|--|
-| `aida run X --pull` | download the latest image now (newer Claude Code) |
-| `aida run X --recreate` | recreate the container on the current image (workspace and Claude login kept, tools you installed in the container are lost) |
-| `aida run X --new` | restart the Claude session, keep the container |
+| `aida run X --pull` | download the latest image now (newer Claude Code), then `--recreate` switches to it |
+| `aida run X --recreate` | recreate the container on the current image (workspace and Claude conversations kept, tools you installed in the container are lost). Also for a container made by an older `aida run`, which the web console can't use as is (the console's **Recreate container** does the same) |
+| `aida run X --new` | a new Claude session, keep the container |
 | `aida run X --rebuild` | build the image from `agent/Dockerfile` instead of downloading it |
 
-If the image can't be downloaded (offline, a fork without published images), `aida run` builds `agent/Dockerfile` locally instead (a few minutes). On Linux, files the agent writes in the workspace are owned by you: if your user isn't `1000:1000`, `aida run` adds a small local layer that gives the agent user your UID/GID.
+If the image can't be downloaded (offline, a fork without published images), `aida run` builds `agent/Dockerfile` locally instead (a few minutes). On Linux, files the agent writes in the workspace keep their numeric owner: if your user isn't `1000:1000`, build the image with `aida run X --rebuild` so the agent user gets your UID/GID.
 
 **Notes**
 
-- `agent` keys work even when HTTP MCP is disabled in Settings, and are accepted from private addresses only (`lan` policy): that's how the container reaches the backend. `aida run` mints one per assessment and revokes the previous one; deleting the assessment deletes its keys.
-- An older agent key that isn't bound to an assessment is refused: `aida run "<assessment>" --new` replaces it.
+- `agent` keys work even when HTTP MCP is disabled in Settings, and are accepted from private addresses only (`lan` policy): that's how the container reaches the backend. The backend mints one when it makes the container and revokes the previous one; deleting the assessment deletes its keys.
 - Other HTTP MCP clients also get their own context per API key: give each client its own key (Settings → MCP Access).
 
 ### AI CLI on this machine

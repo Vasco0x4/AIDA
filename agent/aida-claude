@@ -1,11 +1,20 @@
 #!/usr/bin/env bash
-# Start Claude Code with the AIDA system prompt and MCP config that
-# `aida run` writes into ~/.aida/ for this assessment container.
-# Extra arguments are passed through to `claude` (e.g. --continue).
+# Start Claude Code with the AIDA system prompt and MCP config found in
+# ~/.aida/ (aida-agentd and `aida run` write them for this assessment).
+# Extra arguments are passed through to `claude` (e.g. --resume <id>).
 set -u
 
 AIDA_DIR="$HOME/.aida"
 args=()
+
+# The terminal's gateway token and model slots: `aida run` writes them here
+# (0600) so they never show in a command line.
+if [ -f "$AIDA_DIR/terminal.env" ]; then
+    set -a
+    # shellcheck source=/dev/null
+    . "$AIDA_DIR/terminal.env"
+    set +a
+fi
 
 if [ -f "$AIDA_DIR/system-prompt.md" ]; then
     args+=(--system-prompt "$(cat "$AIDA_DIR/system-prompt.md")")
