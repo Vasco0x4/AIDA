@@ -258,6 +258,10 @@ export function createDemoEngine({ assessmentId, mode = 'paused' }) {
       return statusCopy();
     },
 
+    async recreateContainer() {
+      return { ...container, outdated: null, update_available: false, created: true };
+    },
+
     async approve(pendingId) {
       if (pending[0]?.id !== pendingId) throw new Error('Unknown command');
       return resolve(true);

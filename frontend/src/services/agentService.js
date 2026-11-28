@@ -84,9 +84,21 @@ export async function listAllEvents(assessmentId, { afterId = null, limit = 200,
   return cursor;
 }
 
-/** {state: "absent"|"stopped"|"running", name, image, sandbox, created_at}. */
+/** {state: "absent"|"stopped"|"running", name, image, sandbox, created_at, outdated, update_available}. */
 export async function getContainer(assessmentId) {
   const res = await apiClient.get(`${base(assessmentId)}/container`);
+  return res.data;
+}
+
+/**
+ * Replace the container (aida-runner): for one made by the older `aida run`,
+ * whose key was revoked, or for a newer agent image. The workspace and the
+ * Claude volume are kept; tools installed in the container are lost.
+ */
+export async function recreateContainer(assessmentId) {
+  const res = await apiClient.post(`${base(assessmentId)}/container`, null, {
+    params: { recreate: true }, timeout: 150000,
+  });
   return res.data;
 }
 
@@ -102,6 +114,7 @@ export function isMissingRoute(error) {
 
 const KNOWN_ERRORS = {
   container_unavailable: 'The agent container could not start: the runner did not answer or refused it.',
+  container_outdated: 'The agent container must be recreated first (Container › Recreate): it was made by an older AIDA or its key was revoked.',
   agentd_unreachable: 'The agent did not connect within 60 seconds. Check its container.',
   session_busy: 'A session is already running here, or the terminal holds it.',
   budget_reached: 'The budget of this assessment is reached. Raise it in Settings › AI to go on.',
@@ -143,6 +156,7 @@ export default {
   listEvents,
   listAllEvents,
   getContainer,
+  recreateContainer,
   isMissingRoute,
   agentErrorCode,
   agentErrorMessage,

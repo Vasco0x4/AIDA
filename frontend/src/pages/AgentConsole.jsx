@@ -388,6 +388,7 @@ const AgentConsole = () => {
             stats={stats}
             container={container || (status?.container ? { state: status.container } : null)}
             containerAvailable={agent.containerAvailable}
+            onRecreateContainer={isActiveState(state) || state === 'held_by_terminal' ? null : agent.recreateContainer}
             agentd={status?.agentd}
             sessions={earlier}
             viewingId={viewingId}

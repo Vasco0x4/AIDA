@@ -107,6 +107,7 @@ function createApiEngine(assessmentId, actor) {
     stop: () => agentService.stopSession(assessmentId),
     patch: (body) => agentService.updateSession(assessmentId, body),
     releaseTerminal: () => agentService.releaseTerminal(assessmentId),
+    recreateContainer: () => agentService.recreateContainer(assessmentId),
     approve: (id) => approvePendingCommand(id, actor),
     reject: (id, reason) => rejectPendingCommand(id, actor, reason),
     connect: () => () => {},
@@ -187,6 +188,8 @@ function reducer(state, action) {
       return Array.isArray(action.pending) ? { ...state, pending: action.pending } : state;
     case 'container':
       return action.container ? { ...state, container: action.container, containerAvailable: true } : state;
+    case 'commandSettings':
+      return action.settings ? { ...state, commandSettings: action.settings } : state;
     case 'optimistic':
       return { ...state, optimistic: [...state.optimistic, action.entry] };
     case 'optimistic-update':
@@ -333,6 +336,8 @@ export function useAgentConsole(assessmentId, { demo = null, actor = 'admin' } =
         if (ours(data)) refreshPending();
       }),
       subscribe('command_timeout', () => refreshPending()),
+      // Changed on the Commands page: the rail shows what applies now.
+      subscribe('command_settings_updated', (data) => dispatch({ type: 'commandSettings', settings: data })),
     ];
     return () => offs.forEach((off) => off());
   }, [useDemo, subscribe, assessmentId, ingest, refreshPending]);
@@ -394,6 +399,11 @@ export function useAgentConsole(assessmentId, { demo = null, actor = 'admin' } =
   const stop = useCallback(async () => applyStatus(await call('stop')), [call, applyStatus]);
   const releaseTerminal = useCallback(async () => applyStatus(await call('releaseTerminal')), [call, applyStatus]);
   const updateSession = useCallback(async (body) => applyStatus(await call('patch', body)), [call, applyStatus]);
+  const recreateContainer = useCallback(async () => {
+    const container = await call('recreateContainer');
+    dispatch({ type: 'container', container });
+    refreshStatus();
+  }, [call, refreshStatus]);
 
   /** Approve or deny a pending command; resolves to the row as recorded, or rejects with the route's error. */
   const decide = useCallback(async (pendingId, approve, reason) => {
@@ -435,6 +445,7 @@ export function useAgentConsole(assessmentId, { demo = null, actor = 'admin' } =
     stop,
     releaseTerminal,
     updateSession,
+    recreateContainer,
     decide,
     refreshPending,
     refreshStatus,

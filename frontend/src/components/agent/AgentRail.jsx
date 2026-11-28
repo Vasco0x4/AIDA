@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertTriangle, Container, Cpu, History, RotateCcw, Shield, Activity, Gauge } from '../icons';
 import { parseServerDate } from '../../utils/agentEvents';
@@ -75,6 +76,52 @@ const ApprovalChoice = ({ value, checked, onChange, title, detail, disabled }) =
   </label>
 );
 
+/**
+ * A container the web agent can't use as is (made by the older `aida run`,
+ * key revoked...), or one with a newer agent image: aida-runner replaces it,
+ * keeping the workspace and the Claude volume.
+ */
+const RecreateContainer = ({ container, onRecreate, disabled }) => {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const recreate = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await onRecreate();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="pt-1 text-[11px]">
+      {container.outdated ? (
+        <p className="flex items-start gap-1 text-amber-700 dark:text-amber-400">
+          <AlertTriangle className="mt-px w-3 h-3 flex-shrink-0" aria-hidden />
+          <span>Must be recreated before the agent can start: {container.outdated}.</span>
+        </p>
+      ) : (
+        <p className="text-neutral-500 dark:text-neutral-400">A newer agent image is available.</p>
+      )}
+      {onRecreate && (
+        <button
+          type="button"
+          onClick={recreate}
+          disabled={busy || disabled}
+          title="Workspace and Claude conversations are kept; tools installed in the container are lost"
+          className="mt-1 inline-flex items-center gap-1 text-primary-700 hover:underline disabled:cursor-not-allowed disabled:text-neutral-400 disabled:no-underline dark:text-primary-400"
+        >
+          <RotateCcw className="w-3 h-3" aria-hidden />
+          {busy ? 'Recreating…' : 'Recreate container'}
+        </button>
+      )}
+      {error && <p className="mt-1 text-red-600 dark:text-red-400">{error}</p>}
+    </div>
+  );
+};
+
 const sessionWhen = (at) => {
   const d = parseServerDate(at);
   return d ? d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
@@ -98,6 +145,7 @@ const AgentRail = ({
   stats,
   container,
   containerAvailable,
+  onRecreateContainer,
   agentd,
   sessions,
   viewingId,
@@ -186,6 +234,9 @@ const AgentRail = ({
               )}
             </div>
             {profile && <div className="text-[11px] text-neutral-500 dark:text-neutral-400">{profile}</div>}
+            {(container.outdated || container.update_available) && (
+              <RecreateContainer container={container} onRecreate={onRecreateContainer} disabled={disabled} />
+            )}
           </div>
         ) : (
           <p className="text-xs text-neutral-500 dark:text-neutral-400">Created when the agent starts.</p>
