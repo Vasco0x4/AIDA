@@ -140,7 +140,11 @@ const AgentConsole = () => {
 
   const allowed = policy?.allowed_models || [];
   const sessionLive = Boolean(status?.session) && !['ended', 'error'].includes(status.session.state) && state !== 'unavailable';
-  const model = sessionLive ? status.session.model : (draftModel || status?.session?.model || policy?.agent_model || allowed[0] || '');
+  // A new start only proposes a model the assessment allows now: the provider
+  // (and so the list) may have changed since the last session.
+  const allowedOr = (m) => (m && (!allowed.length || allowed.includes(m)) ? m : null);
+  const model = sessionLive ? status.session.model
+    : (allowedOr(draftModel) || allowedOr(status?.session?.model) || allowedOr(policy?.agent_model) || allowed[0] || '');
   const approvalMode = sessionLive ? (status.session.approval_mode || 'settings') : draftApproval;
   const viewedSession = sessions.find((s) => s.id === viewingId);
 
