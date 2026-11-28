@@ -19,8 +19,9 @@ Terminal (3.3, used by `aida run`):
 
 Errors carry {"detail": {"code", "message"}}, codes from the contract's
 section 8 (container_unavailable 503, agentd_unreachable 504, session_busy
-409, budget_reached 402, invalid_model 422) plus no_session (404),
-invalid_request (422) and llm_not_configured (503).
+409, budget_reached 402, invalid_model 422) plus container_outdated (409,
+from aida-runner), no_session (404), invalid_request (422) and
+llm_not_configured (503).
 """
 from typing import Optional
 
@@ -74,7 +75,8 @@ class PromptRequest(BaseModel):
 
 
 def _error(exc: SessionError) -> HTTPException:
-    return HTTPException(status_code=exc.status, detail={"code": exc.code, "message": exc.message})
+    return HTTPException(status_code=exc.status,
+                         detail={"code": exc.code, "message": exc.message, **exc.extra})
 
 
 def _exists(assessment_id: int) -> None:

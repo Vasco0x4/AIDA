@@ -14,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from database import SessionLocal
 from models.agent import AgentEvent, AgentSession
-from services.agentd.containers import ContainerUnavailable, get_agent_containers
+from services.agentd.containers import ContainerError, get_agent_containers
 from services.agentd.hub import hub
 from services.agentd.llm import budget_view
 from utils.logger import get_logger
@@ -170,9 +170,13 @@ async def build_status(assessment_id: int) -> dict:
                                  ("agentd_version", "sdk_version", "claude_code_version")}
     else:
         try:
-            status["container"] = (await get_agent_containers().status(assessment_id)).state
-        except ContainerUnavailable as exc:
-            status["container_error"] = str(exc)[:500]
+            container = await get_agent_containers().status(assessment_id)
+            status["container"] = container.state
+            if container.outdated:
+                # Recreate it before a session can start (409 container_outdated).
+                status["container_outdated"] = container.outdated
+        except ContainerError as exc:
+            status["container_error"] = exc.message[:500]
     return status
 
 

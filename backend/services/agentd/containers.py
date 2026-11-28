@@ -2,37 +2,47 @@
 The assessment's agent container, as the session routes need it.
 
 aida-runner (phase 1b) is the only component allowed to create agent
-containers. Its client plugs in here with ``set_agent_containers()``; the
-session code only calls this interface:
+containers; the session code only calls this interface:
 
     status(assessment_id)           -> ContainerStatus  (absent | stopped | running)
-    ensure(assessment_id, user_id)  -> ContainerStatus  (create or start; ContainerUnavailable)
+    ensure(assessment_id, user_id)  -> ContainerStatus  (create or start)
     kill_terminal(assessment_id)    -> None             (kill the `aida` tmux session)
 
-``user_id`` is the admin starting the session: the runner mints the
-container's MCP key in their name.
+``RunnerAgentContainers`` goes through the agent container routes' own logic
+(api/agent_container.py): the container's MCP key is minted for ``user_id``,
+the admin starting the session, and a container the runner can't use as is
+(made by the older `aida run`, revoked key...) is never replaced behind the
+user's back: ``ensure`` fails with container_outdated (409), and the
+container route's ?recreate=true replaces it.
 
-Until the runner is there, ``DockerAgentContainers`` covers what the backend
-may already do through the Docker socket proxy (inspect, start, exec): it
-starts a stopped container and kills the terminal's tmux session, but it
-cannot create one (`aida run <assessment>` does).
+Tests plug in another implementation with ``set_agent_containers()``.
 """
-import json
-from dataclasses import asdict, dataclass
-from typing import Optional
+from dataclasses import asdict, dataclass, field
+from typing import Callable, Optional
+
+from fastapi import HTTPException
+from starlette.concurrency import run_in_threadpool
 
 from config import settings
+from database import SessionLocal
+from models.user import User
 from utils.logger import get_logger
-from utils.subprocess_runner import run_subprocess
 
 logger = get_logger(__name__)
 
-AGENT_USER = "aida"
-TMUX_SESSION = "aida"
+
+class ContainerError(Exception):
+    """The container can't be used: an error with the contract's codes."""
+
+    def __init__(self, message: str, status: int = 503, code: str = "container_unavailable",
+                 extra: Optional[dict] = None):
+        super().__init__(message)
+        self.message, self.status, self.code = message, status, code
+        self.extra = extra or {}
 
 
-class ContainerUnavailable(Exception):
-    """The container can't be created or started (runner down, refused...)."""
+class ContainerUnavailable(ContainerError):
+    """Runner unreachable, or it refused to create or start the container."""
 
 
 @dataclass
@@ -42,9 +52,14 @@ class ContainerStatus:
     image: Optional[str] = None
     sandbox: Optional[str] = None
     created_at: Optional[str] = None
+    # Why the container must be recreated before the web agent can use it.
+    outdated: Optional[str] = None
+    extra: dict = field(default_factory=dict, repr=False)
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        out = asdict(self)
+        out.pop("extra")
+        return out
 
 
 def container_name(assessment_id: int) -> str:
@@ -52,7 +67,7 @@ def container_name(assessment_id: int) -> str:
 
 
 class AgentContainers:
-    """Interface. aida-runner's client implements it."""
+    """Interface."""
 
     async def status(self, assessment_id: int) -> ContainerStatus:
         raise NotImplementedError
@@ -64,60 +79,86 @@ class AgentContainers:
         raise NotImplementedError
 
 
-class DockerAgentContainers(AgentContainers):
-    """Interim implementation over the docker CLI (inspect / start / exec)."""
+def _from_http(exc: HTTPException) -> ContainerError:
+    detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
+    extra = {k: v for k, v in detail.items() if k not in ("code", "message")}
+    return ContainerError(str(detail.get("message") or "agent container error"),
+                          status=exc.status_code,
+                          code=str(detail.get("code") or "container_unavailable"), extra=extra)
 
-    async def status(self, assessment_id: int) -> ContainerStatus:
-        name = container_name(assessment_id)
-        result = await run_subprocess(["docker", "inspect", "--type", "container", name], timeout=15)
-        if result["status"] != "ok":
-            raise ContainerUnavailable(f"docker inspect failed: {result['stderr']}")
-        if not result["success"]:
-            if "no such" in (result["stderr"] or "").lower():
-                return ContainerStatus(state="absent", name=name)
-            raise ContainerUnavailable(f"docker inspect failed: {result['stderr'][:500]}")
+
+def _status(view: dict) -> ContainerStatus:
+    return ContainerStatus(
+        state=view.get("state") or "absent",
+        name=view.get("name") or "",
+        image=view.get("image"),
+        sandbox=view.get("sandbox"),
+        created_at=view.get("created_at"),
+        outdated=view.get("outdated"),
+        extra=view,
+    )
+
+
+class RunnerAgentContainers(AgentContainers):
+    """aida-runner, through the agent container routes' logic."""
+
+    def __init__(self, runner_factory: Optional[Callable] = None):
+        self._runner_factory = runner_factory
+
+    def _runner(self):
+        if self._runner_factory is not None:
+            return self._runner_factory()
+        from services.agent_runner import get_runner
+
+        return get_runner()
+
+    def _status_sync(self, assessment_id: int) -> ContainerStatus:
+        from api import agent_container
+
+        with SessionLocal() as db:
+            try:
+                return _status(agent_container.read_container(assessment_id, db=db,
+                                                              runner=self._runner()))
+            except HTTPException as exc:
+                raise _from_http(exc) from None
+
+    def _ensure_sync(self, assessment_id: int, user_id: Optional[int]) -> ContainerStatus:
+        from api import agent_container
+
+        with SessionLocal() as db:
+            user = db.get(User, user_id) if user_id is not None else None
+            if user is None or not user.is_active:
+                raise ContainerUnavailable("Starting an agent container needs an active user.")
+            try:
+                view = agent_container.ensure_container(assessment_id, recreate=False,
+                                                        current_user=user, db=db,
+                                                        runner=self._runner())
+            except HTTPException as exc:
+                raise _from_http(exc) from None
+        if view.get("created"):
+            logger.info("Agent container created for a session", assessment_id=assessment_id,
+                        container=view.get("name"))
+        return _status(view)
+
+    def _kill_terminal_sync(self, assessment_id: int) -> None:
+        from services.agent_runner import RunnerError
+
         try:
-            info = json.loads(result["stdout"])[0]
-        except (ValueError, IndexError, TypeError):
-            raise ContainerUnavailable("docker inspect returned something unexpected")
-        running = (info.get("State") or {}).get("Running")
-        config = info.get("Config") or {}
-        labels = config.get("Labels") or {}
-        return ContainerStatus(
-            state="running" if running else "stopped",
-            name=name,
-            image=config.get("Image"),
-            sandbox=labels.get("aida.sandbox"),
-            created_at=info.get("Created"),
-        )
+            self._runner().kill_terminal(assessment_id)
+        except RunnerError as exc:
+            raise ContainerUnavailable(exc.message, extra={"reason": exc.code}) from None
+
+    async def status(self, assessment_id: int) -> ContainerStatus:
+        return await run_in_threadpool(self._status_sync, assessment_id)
 
     async def ensure(self, assessment_id: int, user_id: Optional[int] = None) -> ContainerStatus:
-        status = await self.status(assessment_id)
-        if status.state == "running":
-            return status
-        if status.state == "absent":
-            raise ContainerUnavailable(
-                "This assessment has no agent container yet. Create it once with "
-                "`aida run <assessment>` (aida-runner will do it from the web).")
-        result = await run_subprocess(["docker", "start", status.name], timeout=60)
-        if not result["success"]:
-            raise ContainerUnavailable(f"could not start {status.name}: {result['stderr'][:500]}")
-        logger.info("agent container started", assessment_id=assessment_id, container=status.name)
-        return await self.status(assessment_id)
+        return await run_in_threadpool(self._ensure_sync, assessment_id, user_id)
 
     async def kill_terminal(self, assessment_id: int) -> None:
-        name = container_name(assessment_id)
-        result = await run_subprocess(
-            ["docker", "exec", "-u", AGENT_USER, name, "tmux", "kill-session", "-t", TMUX_SESSION],
-            timeout=15,
-        )
-        stderr = (result.get("stderr") or "").lower()
-        if not result["success"] and "can't find session" not in stderr \
-                and "no server running" not in stderr and "error connecting" not in stderr:
-            raise ContainerUnavailable(f"could not stop the terminal session: {result['stderr'][:500]}")
+        await run_in_threadpool(self._kill_terminal_sync, assessment_id)
 
 
-_containers: AgentContainers = DockerAgentContainers()
+_containers: AgentContainers = RunnerAgentContainers()
 
 
 def get_agent_containers() -> AgentContainers:
@@ -125,6 +166,6 @@ def get_agent_containers() -> AgentContainers:
 
 
 def set_agent_containers(containers: AgentContainers) -> None:
-    """Plug in another implementation (aida-runner's client, tests)."""
+    """Plug in another implementation (tests)."""
     global _containers
     _containers = containers

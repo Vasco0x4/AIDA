@@ -19,7 +19,7 @@ from models.agent import AgentSession
 from models.assessment import Assessment
 from services.agentd import events, llm
 from services.agentd.approvals import approvals
-from services.agentd.containers import ContainerUnavailable, container_name, get_agent_containers
+from services.agentd.containers import ContainerError, container_name, get_agent_containers
 from services.agentd.events import BUSY_STATES
 from services.agentd.hub import LiveState, hub
 from services.agentd.prompt import build_system_prompt
@@ -35,9 +35,10 @@ _locks: Dict[int, asyncio.Lock] = {}
 class SessionError(Exception):
     """An error with one of the contract's codes (section 8)."""
 
-    def __init__(self, status: int, code: str, message: str):
+    def __init__(self, status: int, code: str, message: str, extra: Optional[dict] = None):
         super().__init__(message)
         self.status, self.code, self.message = status, code, message
+        self.extra = extra or {}
 
 
 def _lock(assessment_id: int) -> asyncio.Lock:
@@ -155,11 +156,13 @@ async def _start(assessment_id: int, user_id: Optional[int], prompt: str,
     if live is not None and live.state == "held_by_terminal":
         raise SessionError(409, "session_busy", "The terminal holds the session.")
 
-    containers = get_agent_containers()
+    # Before the token: creating a container revokes the assessment's tokens.
     try:
-        await containers.ensure(assessment_id, user_id)
-    except ContainerUnavailable as exc:
-        raise SessionError(503, "container_unavailable", str(exc))
+        await get_agent_containers().ensure(assessment_id, user_id)
+    except ContainerError as exc:
+        # container_unavailable (503), or container_outdated (409): recreate it
+        # first (POST .../agent/container?recreate=true).
+        raise SessionError(exc.status, exc.code, exc.message, exc.extra)
     if await hub.wait_connected(assessment_id, settings.AGENTD_CONNECT_TIMEOUT) is None:
         raise SessionError(504, "agentd_unreachable", "The agent container's aida-agentd did not "
                            f"connect within {int(settings.AGENTD_CONNECT_TIMEOUT)} s.")
@@ -345,8 +348,8 @@ async def release_terminal(assessment_id: int) -> dict:
         row = await run_in_threadpool(_latest, assessment_id)
         try:
             await get_agent_containers().kill_terminal(assessment_id)
-        except ContainerUnavailable as exc:
-            raise SessionError(503, "container_unavailable", str(exc))
+        except ContainerError as exc:
+            raise SessionError(exc.status, exc.code, exc.message, exc.extra)
         if row is not None:
             await hub.send(assessment_id, "terminal.release", {}, row["id"])
             if row["state"] == "held_by_terminal":

@@ -271,4 +271,4 @@ def backend(agentd_server):
     time.sleep(0.3)
     hub.live.clear()
     agent_auth.clear_cache()
-    containers.set_agent_containers(containers.DockerAgentContainers())
+    containers.set_agent_containers(containers.RunnerAgentContainers())
