@@ -15,6 +15,36 @@
 const ZONE_RE = /(Z|[+-]\d\d:?\d\d)$/i;
 
 /** Backend timestamps are UTC, often without a zone ("2026-11-27T14:02:00"). */
+const DETAIL_REASONS = {
+  stopped: 'stopped from the console',
+  terminal_released: 'taken back from the terminal',
+  agentd_restarted: 'the agent container restarted',
+  replaced: 'a new session replaced it',
+};
+const DETAIL_CODES = {
+  cli_exited: 'Claude Code exited',
+  cli_start_failed: 'Claude Code could not start',
+  agentd_unreachable: 'the agent did not answer',
+};
+
+/**
+ * The `detail` of a state event as a short text. aida-agentd sends objects
+ * ({reason}, {code}, {subtype, api_error_status}...); a string is kept as is.
+ */
+export function describeStateDetail(detail) {
+  if (detail === null || detail === undefined || detail === '') return null;
+  if (typeof detail === 'string') return detail;
+  if (typeof detail !== 'object' || Array.isArray(detail)) return null;
+  const parts = [];
+  if (detail.reason) parts.push(DETAIL_REASONS[detail.reason] || String(detail.reason).replace(/_/g, ' '));
+  if (detail.code) parts.push(DETAIL_CODES[detail.code] || String(detail.code).replace(/_/g, ' '));
+  if (detail.subtype && detail.subtype !== 'success') {
+    parts.push(detail.subtype === 'error_max_turns' ? 'max turns reached' : String(detail.subtype).replace(/_/g, ' '));
+  }
+  if (detail.api_error_status) parts.push(`HTTP ${detail.api_error_status}`);
+  return parts.length ? parts.join(' · ') : null;
+}
+
 export function parseServerDate(value) {
   if (value === null || value === undefined || value === '') return null;
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
@@ -481,7 +511,7 @@ export function buildThread(events, sessionId) {
       case 'state': {
         if (CLOSING_STATES.has(d.state)) closeOpen(d.state === 'idle' ? 'stopped' : d.state);
         if (NOTABLE_STATES.has(d.state) && lastNotable !== d.state) {
-          push({ kind: 'state', key: `e${e.id}`, at: e.at, state: d.state, detail: d.detail || null }, null);
+          push({ kind: 'state', key: `e${e.id}`, at: e.at, state: d.state, detail: describeStateDetail(d.detail) }, null);
           lastNotable = d.state;
         } else if (d.state === 'running' || d.state === 'starting') {
           lastNotable = null;

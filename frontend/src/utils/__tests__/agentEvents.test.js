@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 
 import {
   buildThread,
+  describeStateDetail,
   eventsOfPage,
   flattenCalls,
   formatDuration,
@@ -198,4 +199,21 @@ test('truncateOutput keeps the first lines', () => {
   assert.equal(t.hiddenLines, 60);
   assert.ok(t.text.endsWith('line 40'));
   assert.deepEqual(truncateOutput('short'), { text: 'short', hiddenLines: 0, truncated: false });
+});
+
+test('state details from aida-agentd are objects: shown as short text', () => {
+  assert.equal(describeStateDetail(null), null);
+  assert.equal(describeStateDetail('plain text'), 'plain text');
+  assert.equal(describeStateDetail({ reason: 'terminal_released' }), 'taken back from the terminal');
+  assert.equal(describeStateDetail({ code: 'cli_exited' }), 'Claude Code exited');
+  assert.equal(describeStateDetail({ subtype: 'error_during_execution', api_error_status: 500 }),
+    'error during execution · HTTP 500');
+  assert.equal(describeStateDetail({ subtype: 'error_max_turns' }), 'max turns reached');
+  assert.equal(describeStateDetail({ check_id: 'x', decision: 'allow' }), null);
+  // A thread with an object detail renders text, not the object.
+  const thread = buildThread([
+    { id: 1, type: 'state', session_id: 's', data: { state: 'ended', detail: { reason: 'stopped' } }, created_at: '2026-11-28T10:00:00Z' },
+  ].map(normalizeEvent));
+  const row = JSON.stringify(thread);
+  assert.ok(row.includes('stopped from the console'));
 });
