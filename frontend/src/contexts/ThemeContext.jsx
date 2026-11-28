@@ -111,6 +111,13 @@ const COLOR_THEMES = {
   }
 };
 
+// "#06b6d4" → "6 182 212" (the format of rgb(var(--…) / <alpha-value>)).
+const hexToChannels = (hex) => {
+  const h = hex.replace('#', '');
+  const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h;
+  return [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16)).join(' ');
+};
+
 export const ThemeProvider = ({ children }) => {
   const [theme, setTheme] = useState('light');
   const [primaryColor, setPrimaryColor] = useState('cyan');
@@ -148,13 +155,15 @@ export const ThemeProvider = ({ children }) => {
     }
   }, [theme]);
 
-  // Apply primary color CSS variables
+  // Apply primary color CSS variables. tailwind.config.js reads the "-rgb"
+  // ones ("6 182 212"), which let opacity modifiers (bg-primary-100/50) work.
   useEffect(() => {
     const root = window.document.documentElement;
     const colors = COLOR_THEMES[primaryColor]?.colors || COLOR_THEMES.cyan.colors;
 
     Object.entries(colors).forEach(([shade, value]) => {
       root.style.setProperty(`--color-primary-${shade}`, value);
+      root.style.setProperty(`--color-primary-${shade}-rgb`, hexToChannels(value));
     });
   }, [primaryColor]);
 

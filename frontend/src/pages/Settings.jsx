@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Settings as SettingsIcon,
   Server,
@@ -37,7 +38,12 @@ const DOCS_BASE_URL = /^https?:\/\//.test(_apiBase)
 
 const Settings = () => {
   const { theme, toggleTheme, isDark, primaryColor, setPrimaryColor, colorThemes } = useTheme();
-  const [activeTab, setActiveTab] = useState('general');
+  // ?tab=ai opens a tab directly (links from the agent console).
+  const [searchParams] = useSearchParams();
+  const [activeTab, setActiveTab] = useState(() => {
+    const tab = searchParams.get('tab');
+    return ['general', 'ai', 'tools', 'notifications', 'mcp', 'about'].includes(tab) ? tab : 'general';
+  });
   const [systemStatus, setSystemStatus] = useState({
     backend: { status: 'checking', latency: 0, version: '' },
     database: { status: 'checking', connected: false, version: '' },
