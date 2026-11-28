@@ -18,6 +18,7 @@ from api import assessments, cards, recon, sections, containers, folders, global
 from api import llm as llm_settings
 from api import agentd as agentd_api
 from api import agent_session
+from api import agent_container
 from api import commands
 from api.commands import global_router as commands_global_router
 from api.auth import announce_setup_code
@@ -175,6 +176,12 @@ app.include_router(
 # Agent console: sessions of the agent containers (they spend LLM budget).
 app.include_router(
     agent_session.router,
+    prefix=settings.API_V1_PREFIX,
+    dependencies=[Depends(require_admin)],
+)
+# Agent containers of the web console, made by aida-runner.
+app.include_router(
+    agent_container.router,
     prefix=settings.API_V1_PREFIX,
     dependencies=[Depends(require_admin)],
 )

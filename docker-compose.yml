@@ -75,12 +75,16 @@ services:
       # One-time code required to create the first admin account. start.sh
       # generates it; if empty, the backend makes one and prints it in its logs.
       AIDA_SETUP_CODE: ${AIDA_SETUP_CODE:-}
+      # Agent containers of the web console are made by aida-runner (below),
+      # reached through its socket, with the AIDA_RUNNER_SECRET from backend/.env.
+      AIDA_RUNNER_URL: unix:/run/aida-runner/runner.sock
     ports:
       # Localhost only: the CLI and MCP server on this machine use it. Other
       # machines go through Caddy (https://<host>:31337/api, /mcp).
       - "127.0.0.1:8000:8000"
     volumes:
       - ./backend/logs:/app/logs:z
+      - runner_socket:/run/aida-runner
     networks:
       - aida-network
     depends_on:
@@ -150,6 +154,42 @@ services:
     networks:
       - aida-network
 
+  # Agent runner: the only service with the Docker socket. It creates and
+  # starts the per-assessment agent containers for the backend, always from
+  # the same hardened template (runner/aida_runner.py), so a compromised
+  # backend can't ask it for another image, mount or capability. It has no
+  # network: only the backend reaches it, through a socket in a volume they
+  # alone share, with AIDA_RUNNER_SECRET. (A Docker network would not do:
+  # OrbStack lets containers reach other networks' containers by IP.)
+  runner:
+    image: vasco0x4/aida-runner:${AIDA_VERSION:-latest}
+    build:
+      context: ./runner
+    container_name: aida_runner
+    restart: unless-stopped
+    env_file:
+      - backend/.env   # AIDA_RUNNER_SECRET (start.sh generates it)
+    environment:
+      AIDA_AGENT_IMAGE: ${AIDA_AGENT_IMAGE:-vasco0x4/aida-agent:${AIDA_VERSION:-latest}}
+      # Host path of the workspaces, the folder aida-pentest mounts on
+      # /workspace. Each agent only gets its own assessment's subfolder.
+      AIDA_RUNNER_WORKSPACES_ROOT: ${HOME}/.aida/workspaces
+      AIDA_BACKEND_CONTAINER: aida_backend
+      # Limits per agent container, as for `aida run` (empty: no limit).
+      AIDA_AGENT_MEMORY: ${AIDA_AGENT_MEMORY-4g}
+      AIDA_AGENT_CPUS: ${AIDA_AGENT_CPUS-2}
+      AIDA_AGENT_PIDS_LIMIT: ${AIDA_AGENT_PIDS_LIMIT-2048}
+      AIDA_RUNNER_LISTEN: unix:/run/aida-runner/runner.sock
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - runner_socket:/run/aida-runner
+    network_mode: none
+    # The daemon does the privileged work: the runner itself needs nothing.
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
   # Built-in pentesting toolbox. The backend runs the agent's commands in it
   # with `docker exec`. Skipped when Exegol is selected in Settings.
   aida-pentest:
@@ -183,3 +223,6 @@ volumes:
     name: aida_caddy_data
   caddy_config:
     name: aida_caddy_config
+  # aida-runner's socket (backend and runner only).
+  runner_socket:
+    name: aida_runner_socket
