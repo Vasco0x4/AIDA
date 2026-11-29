@@ -4,6 +4,8 @@ FROM python:3.11-slim
 # Install system dependencies including Docker CLI and WeasyPrint libs
 # Docker CLI is required for the ContainerService to run docker exec commands
 # libpango, libcairo, libgdk-pixbuf are required by WeasyPrint for PDF generation
+# libharfbuzz-subset0: WeasyPrint subsets fonts with it (70+ warns on every PDF
+# when it has to fall back to fontTools, and will require it)
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
     curl \
@@ -13,6 +15,7 @@ RUN apt-get update && \
     libpangocairo-1.0-0 \
     libcairo2 \
     libgdk-pixbuf-2.0-0 \
+    libharfbuzz-subset0 \
     libffi-dev \
     fonts-liberation \
     && rm -rf /var/lib/apt/lists/*

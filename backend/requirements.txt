@@ -1,27 +1,32 @@
 # Pinned to a known-good, reproducible set (the versions the app is verified
 # against). To upgrade: bump here, re-test, and commit the new pins.
-fastapi==0.128.1
+fastapi==0.137.2
+# FastAPI's own dependency, pinned for its security fixes (Host header and
+# request path in request.url, url-encoded form limits; 1.3.1 has them all).
+starlette==1.3.1
 uvicorn[standard]==0.40.0
 sqlalchemy==2.0.46
 psycopg2-binary==2.9.11
 asyncpg==0.31.0
 greenlet==3.3.1
 pydantic==2.12.5
-pydantic-settings==2.12.0
-python-dotenv==1.2.1
+pydantic-settings==2.14.2
+python-dotenv==1.2.2
 httpx==0.28.1
-mcp==1.28.1
+mcp==1.30.0
 structlog==25.5.0
 python-json-logger==4.0.0
 cvss==3.6
-python-jose[cryptography]==3.5.0
+# Session and API tokens (HS256 JWTs, auth.py). Replaces python-jose, which
+# has no fix for GHSA-3qf3-8w2g-rqmx; tokens it issued stay valid.
+PyJWT==2.15.1
 # Fernet encryption of LLM provider keys (services/llm/crypto.py).
 cryptography==50.0.2
 passlib[bcrypt]==1.7.4
 bcrypt==3.2.2
 alembic==1.18.4
 slowapi==0.1.9
-weasyprint==68.1
+weasyprint==70.0
 jinja2==3.1.6
 markdown==3.10.2
 defusedxml==0.7.1

@@ -14,10 +14,10 @@ import time
 from contextlib import asynccontextmanager
 
 import httpx
+import jwt
 import pytest
 import uvicorn
 from fastapi import Depends, FastAPI, Request
-from jose import jwt
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
