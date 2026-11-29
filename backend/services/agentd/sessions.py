@@ -17,7 +17,7 @@ from config import settings
 from database import SessionLocal
 from models.agent import AgentSession
 from models.assessment import Assessment
-from services.agentd import events, llm
+from services.agentd import agents, events, llm
 from services.agentd.approvals import approvals
 from services.agentd.containers import ContainerError, container_name, get_agent_containers
 from services.agentd.events import BUSY_STATES
@@ -131,10 +131,12 @@ def _prepare_start(assessment_id: int, user_id: Optional[int], plan: StartPlan) 
         row.gateway_token_id = token_row.id
         if plan.resume:
             row.started_at = now  # the latest session is the one shown
-        system_prompt = build_system_prompt(assessment, container_name(assessment_id))
+        max_workers = agents.max_workers(db)
+        system_prompt = build_system_prompt(assessment, container_name(assessment_id),
+                                            max_workers=max_workers)
         db.commit()
         return {"token_id": token_row.id, "env": llm.session_env(choice, token),
-                "system_prompt": system_prompt}
+                "system_prompt": system_prompt, "max_workers": max_workers}
 
 
 def _revoke(token_id: Optional[int]) -> None:
@@ -176,6 +178,9 @@ async def _start(assessment_id: int, user_id: Optional[int], prompt: str,
         "model": plan.model,
         "approval_mode": plan.approval_mode,
         "env": prepared["env"],
+        # The workers the lead may launch, and how many at once (agents.py).
+        "agents": agents.definitions(),
+        "max_workers": prepared["max_workers"],
     }
     if plan.max_turns:
         data["max_turns"] = plan.max_turns
@@ -306,11 +311,16 @@ def _take_for_terminal(assessment_id: int, user_id: Optional[int], new: bool) ->
             db.add(row)
         row.state, row.detail, row.ended_at = "held_by_terminal", None, None
         row.gateway_token_id = token_row.id
-        system_prompt = build_system_prompt(assessment, container_name(assessment_id))
+        max_workers = agents.max_workers(db)
+        system_prompt = build_system_prompt(assessment, container_name(assessment_id),
+                                            max_workers=max_workers)
         db.commit()
+        # `aida run` hands the workers to Claude Code (--agents). The cap is
+        # only in the prompt there: no aida-agentd hook in the terminal.
         return {"session_id": row.id, "resume": resume, "model": row.model or choice.model,
                 "env": llm.session_env(choice, token, row.model or choice.model),
-                "system_prompt": system_prompt}
+                "system_prompt": system_prompt, "agents": agents.definitions(),
+                "max_workers": max_workers}
 
 
 async def take_for_terminal(assessment_id: int, user_id: Optional[int], new: bool = False) -> dict:
@@ -363,7 +373,8 @@ async def release_terminal(assessment_id: int) -> dict:
 def _system_prompt(assessment_id: int, base: Optional[str]) -> str:
     with SessionLocal() as db:
         assessment = _assessment(db, assessment_id)
-        return build_system_prompt(assessment, container_name(assessment_id), base)
+        return build_system_prompt(assessment, container_name(assessment_id), base,
+                                   max_workers=agents.max_workers(db))
 
 
 async def system_prompt(assessment_id: int, base: Optional[str] = None) -> str:

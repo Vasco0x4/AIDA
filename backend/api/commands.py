@@ -13,6 +13,7 @@ from database import get_db, get_async_db
 from models import CommandHistory, Assessment, Credential
 from schemas.command import CommandExecute, PythonExecRequest, HttpRequestRequest, CommandResponse, CommandsPaginatedResponse, CommandWithAssessmentResponse
 from services.container_service import ContainerService
+from services.agentd import workers as agent_workers
 from middleware.rate_limit import limiter
 
 # Router for assessment-specific commands
@@ -88,7 +89,15 @@ async def list_commands(
         .all()
     )
 
-    return commands
+    out = [CommandResponse.model_validate(c) for c in commands]
+    # Name the agent's worker that ran a command by its mission.
+    worker_ids = {c.agent_id for c in out if c.agent_id}
+    if worker_ids:
+        names = agent_workers.missions(db, assessment_id, list(worker_ids))
+        for c in out:
+            if c.agent_id:
+                c.agent_mission = names.get(c.agent_id)
+    return out
 
 
 @router.get("/{command_id}", response_model=CommandResponse)

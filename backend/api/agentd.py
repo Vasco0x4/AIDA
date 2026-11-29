@@ -20,6 +20,7 @@ from starlette.requests import ClientDisconnect
 from database import SessionLocal
 from models import Assessment, CommandHistory
 from services.agentd import channel
+from services.agentd import workers as agent_workers
 from services.agentd.auth import AgentIdentity, authenticate_agent_key, bearer, client_refusal
 from services.agentd.containers import container_name
 from services.agentd.hub import PROTOCOL_VERSION, Connection, envelope, hub
@@ -128,6 +129,9 @@ class CommandLog(BaseModel):
     tool_use_id: Optional[str] = Field(None, max_length=64)
     duration_ms: Optional[float] = Field(None, ge=0)
     background: bool = False
+    # Set by Claude Code when a worker (sub-agent) ran the command.
+    agent_id: Optional[str] = Field(None, max_length=64)
+    agent_type: Optional[str] = Field(None, max_length=64)
 
 
 def _clip(text: str) -> str:
@@ -156,14 +160,22 @@ def _write_command(identity: AgentIdentity, entry: CommandLog) -> dict:
             phase="agent",
             status="completed" if success else "failed",
             command_type="shell",
+            agent_id=entry.agent_id or None,
         )
         db.add(row)
         db.commit()
         db.refresh(row)
+        mission = None
+        if entry.agent_id:
+            mission = agent_workers.missions(db, identity.assessment_id, [entry.agent_id]).get(
+                entry.agent_id)
         data = CommandResponse.model_validate(row).model_dump(mode="json")
         data["assessment_name"] = assessment.name if assessment else None
+        data["agent_mission"] = mission
         data["agent"] = {"mode": entry.mode, "session_id": entry.session_id,
-                         "tool_use_id": entry.tool_use_id, "background": entry.background}
+                         "tool_use_id": entry.tool_use_id, "background": entry.background,
+                         "agent_id": entry.agent_id, "agent_type": entry.agent_type,
+                         "mission": mission}
         return data
 
 

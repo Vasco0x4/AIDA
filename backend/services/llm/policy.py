@@ -69,7 +69,7 @@ def get_settings(db: Session, create: bool = False) -> LlmSettings:
     row = db.get(LlmSettings, 1)
     if row is None:
         row = LlmSettings(id=1, active_provider=None, default_budget_usd=DEFAULT_BUDGET_USD,
-                          default_budget_tokens=DEFAULT_BUDGET_TOKENS)
+                          default_budget_tokens=DEFAULT_BUDGET_TOKENS, max_workers=3)
         if create:
             db.add(row)
             db.flush()

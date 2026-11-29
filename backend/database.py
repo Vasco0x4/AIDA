@@ -104,6 +104,10 @@ def _ensure_columns():
         # Binds an MCP API key to one assessment (agent keys from `aida run`)
         "ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS assessment_id INTEGER"
         " REFERENCES assessments(id) ON DELETE CASCADE",
+        # Workers a session's lead may run at once (Settings > AI)
+        "ALTER TABLE llm_settings ADD COLUMN IF NOT EXISTS max_workers INTEGER NOT NULL DEFAULT 3",
+        # The worker (sub-agent) that ran a command
+        "ALTER TABLE command_history ADD COLUMN IF NOT EXISTS agent_id VARCHAR(64)",
     ]
     try:
         with engine.begin() as conn:

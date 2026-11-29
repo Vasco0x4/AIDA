@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from database import SessionLocal
 from models.agent import AgentEvent, AgentSession
+from services.agentd import agents, workers
 from services.agentd.containers import ContainerError, get_agent_containers
 from services.agentd.hub import hub
 from services.agentd.llm import budget_view
@@ -148,7 +149,9 @@ def _db_status(assessment_id: int) -> dict:
     with SessionLocal() as db:
         row = latest_session(db, assessment_id)
         return {"session": session_view(row) if row else None,
-                "budget": budget_view(db, assessment_id)}
+                "budget": budget_view(db, assessment_id),
+                "workers": workers.workers_view(db, assessment_id, row.id) if row else [],
+                "max_workers": agents.max_workers(db)}
 
 
 async def build_status(assessment_id: int) -> dict:
@@ -164,6 +167,8 @@ async def build_status(assessment_id: int) -> dict:
         "agentd": "connected" if conn is not None else "disconnected",
         "session": session,
         "budget": snapshot["budget"],
+        "workers": snapshot["workers"],
+        "max_workers": snapshot["max_workers"],
     }
     if conn is not None:
         status["agentd_info"] = {k: conn.hello.get(k) for k in

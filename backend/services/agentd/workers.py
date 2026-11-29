@@ -1,0 +1,171 @@
+"""
+Workers of a session: the sub-agents its lead launched, one per mission.
+
+aida-agentd relays Claude Code's task events as ``message.system`` events
+(subtypes task_started, task_progress, task_notification, task_updated).
+``apply_task_event`` keeps one agent_workers row per worker from them, and
+``workers_view`` is what GET .../agent/session returns in ``workers``.
+
+A worker is known by Claude Code's task id, which is also the ``agent_id``
+of its tool checks (agent_tool_checks), of its command-log entries and of
+its gateway calls (llm_usage): its commands and its cost hang off it.
+"""
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
+
+from database import SessionLocal
+from models.agent import AgentToolCheck, AgentWorker
+from models.llm import LlmUsage
+
+TASK_SUBTYPES = frozenset({"task_started", "task_progress", "task_notification", "task_updated"})
+# task_started.task_type of a sub-agent (Agent/Task tool). Other tasks
+# (a background shell, a monitor) are not workers.
+WORKER_TASK_TYPES = frozenset({"local_agent"})
+STATUSES = {"completed": "completed", "failed": "failed", "stopped": "stopped", "killed": "stopped"}
+TEXT_LIMIT = 4000
+ID_LIMIT = 64
+
+
+def _text(value: Any, limit: int = TEXT_LIMIT) -> Optional[str]:
+    return value[:limit] if isinstance(value, str) and value else None
+
+
+def _id(value: Any) -> Optional[str]:
+    return value if isinstance(value, str) and 0 < len(value) <= ID_LIMIT else None
+
+
+def _int(value: Any) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _usage(row: AgentWorker, usage: Any) -> None:
+    if not isinstance(usage, dict):
+        return
+    for field, key in (("total_tokens", "total_tokens"), ("tool_uses", "tool_uses"),
+                       ("duration_ms", "duration_ms")):
+        value = _int(usage.get(key))
+        if value is not None:
+            setattr(row, field, value)
+
+
+def apply_task_event(assessment_id: int, session_id: Optional[str], event: dict) -> Optional[str]:
+    """Update the worker a task_* event is about.
+
+    Returns "started", "progress" or "ended" when a worker changed, None otherwise.
+    """
+    subtype = event.get("subtype")
+    data = event.get("data")
+    task_id = _id(data.get("task_id")) if isinstance(data, dict) else None
+    if subtype not in TASK_SUBTYPES or not session_id or not task_id:
+        return None
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as db:
+        row = (db.query(AgentWorker)
+               .filter(AgentWorker.session_id == session_id, AgentWorker.agent_id == task_id)
+               .first())
+        if subtype == "task_started":
+            if data.get("task_type") not in WORKER_TASK_TYPES:
+                return None
+            if row is None:
+                row = AgentWorker(assessment_id=assessment_id, session_id=session_id,
+                                  agent_id=task_id, started_at=now)
+                db.add(row)
+            row.tool_use_id = _id(data.get("tool_use_id")) or row.tool_use_id
+            row.mission = _text(data.get("description"), 500) or row.mission or ""
+            row.status, row.ended_at = "running", None
+            change = "started"
+        elif row is None:
+            return None  # a task that isn't a worker, or one from before this table
+        elif subtype == "task_progress":
+            _usage(row, data.get("usage"))
+            row.activity = _text(data.get("description"), 500) or row.activity
+            row.last_tool = _text(data.get("last_tool_name"), 128) or row.last_tool
+            change = "progress"
+        else:
+            status = data.get("status")
+            if status is None and isinstance(data.get("patch"), dict):
+                status = data["patch"].get("status")
+            if status not in STATUSES:
+                return None  # a non-terminal task_updated
+            row.status = STATUSES[status]
+            row.ended_at = row.ended_at or now
+            row.summary = _text(data.get("summary")) or row.summary
+            _usage(row, data.get("usage"))
+            change = "ended"
+        try:
+            db.commit()
+        except IntegrityError:  # the same task_started twice at once
+            db.rollback()
+            return None
+        return change
+
+
+def _iso(value: Optional[datetime]) -> Optional[str]:
+    return value.isoformat() if value else None
+
+
+def workers_view(db, assessment_id: int, session_id: str) -> List[dict]:
+    """The session's workers, oldest first, with their commands and their cost."""
+    rows = (db.query(AgentWorker)
+            .filter(AgentWorker.assessment_id == assessment_id,
+                    AgentWorker.session_id == session_id)
+            .order_by(AgentWorker.started_at, AgentWorker.id)
+            .all())
+    if not rows:
+        return []
+    ids = [r.agent_id for r in rows]
+    cost: Dict[str, Any] = {
+        agent_id: (spent, calls)
+        for agent_id, spent, calls in (
+            db.query(LlmUsage.agent_id, func.coalesce(func.sum(LlmUsage.cost_usd), 0),
+                     func.count(LlmUsage.id))
+            .filter(LlmUsage.assessment_id == assessment_id, LlmUsage.agent_id.in_(ids))
+            .group_by(LlmUsage.agent_id)
+            .all())
+    }
+    commands: Dict[str, Any] = {
+        agent_id: (total, waiting)
+        for agent_id, total, waiting in (
+            db.query(AgentToolCheck.agent_id, func.count(AgentToolCheck.check_id),
+                     func.count(AgentToolCheck.check_id).filter(AgentToolCheck.decision.is_(None)))
+            .filter(AgentToolCheck.session_id == session_id, AgentToolCheck.agent_id.in_(ids))
+            .group_by(AgentToolCheck.agent_id)
+            .all())
+    }
+    out = []
+    for r in rows:
+        spent, calls = cost.get(r.agent_id, (0, 0))
+        total, waiting = commands.get(r.agent_id, (0, 0))
+        out.append({
+            "agent_id": r.agent_id,
+            "tool_use_id": r.tool_use_id,
+            "mission": r.mission,
+            "status": r.status,
+            "activity": r.activity,
+            "last_tool": r.last_tool,
+            "total_tokens": int(r.total_tokens or 0),
+            "tool_uses": int(r.tool_uses or 0),
+            "duration_ms": int(r.duration_ms or 0),
+            "summary": r.summary,
+            "cost_usd": round(float(spent or 0), 6),
+            "llm_calls": int(calls or 0),
+            "commands": int(total or 0),
+            "waiting_approval": int(waiting or 0),
+            "started_at": _iso(r.started_at),
+            "ended_at": _iso(r.ended_at),
+        })
+    return out
+
+
+def missions(db, assessment_id: int, agent_ids: List[str]) -> Dict[str, str]:
+    """agent_id -> mission, to name the worker that ran a command."""
+    ids = [i for i in agent_ids if _id(i)]
+    if not ids:
+        return {}
+    rows = (db.query(AgentWorker.agent_id, AgentWorker.mission)
+            .filter(AgentWorker.assessment_id == assessment_id, AgentWorker.agent_id.in_(ids))
+            .all())
+    return {agent_id: mission for agent_id, mission in rows}

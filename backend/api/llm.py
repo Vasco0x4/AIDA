@@ -66,6 +66,8 @@ class SettingsUpdate(BaseModel):
     active_provider: Optional[str] = None
     default_budget_usd: Optional[float] = Field(None, ge=0, le=1_000_000)
     default_budget_tokens: Optional[int] = Field(None, ge=0, le=10**12)
+    # Workers a session's lead may run at once (services/agentd/agents.py).
+    max_workers: Optional[int] = Field(None, ge=1, le=10)
 
 
 class TestRequest(BaseModel):
@@ -162,6 +164,7 @@ def _settings_view(db: Session) -> Dict[str, Any]:
         "active_provider": settings.active_provider,
         "default_budget_usd": float(settings.default_budget_usd),
         "default_budget_tokens": int(settings.default_budget_tokens),
+        "max_workers": settings.max_workers if settings.max_workers is not None else 3,
         "providers": [_provider_view(kind, rows.get(kind)) for kind in PRESETS],
     }
 
@@ -197,6 +200,8 @@ def update_settings(payload: SettingsUpdate, db: Session = Depends(get_db)):
         settings.default_budget_usd = Decimal(str(payload.default_budget_usd))
     if payload.default_budget_tokens is not None:
         settings.default_budget_tokens = payload.default_budget_tokens
+    if payload.max_workers is not None:
+        settings.max_workers = payload.max_workers
     db.commit()
     return _settings_view(db)
 

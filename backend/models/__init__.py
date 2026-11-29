@@ -17,7 +17,7 @@ from .notification_config import NotificationConfig
 from .api_key import ApiKey
 from .asvs_requirement import AsvsRequirement
 from .llm import LlmAssessmentPolicy, LlmGatewayToken, LlmProvider, LlmSettings, LlmUsage
-from .agent import AgentEvent, AgentSession, AgentToolCheck
+from .agent import AgentEvent, AgentSession, AgentToolCheck, AgentWorker
 
 __all__ = [
     "Assessment",
@@ -43,5 +43,6 @@ __all__ = [
     "AgentEvent",
     "AgentSession",
     "AgentToolCheck",
+    "AgentWorker",
 ]
 
