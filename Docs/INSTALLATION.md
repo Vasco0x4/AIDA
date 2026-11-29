@@ -336,6 +336,7 @@ Run `aida update` (or the install command again): your data is kept. What change
 - The web UI moved from `http://localhost:31337` to **https**://localhost:31337, reachable from your network, with a setup code for the first admin account.
 - `--lan`, `--lan-port`, `--domain` and `--localhost` were removed: there is a single mode now, and commands always run in the pentesting container.
 - PostgreSQL is no longer published on port 5432 of your machine.
+- The backend no longer talks to Docker through `tecnativa/docker-socket-proxy` on port 2375: `aida-runner` gives it a Docker API limited to the pentest and agent containers (list, inspect, start, exec; no container creation, no `docker cp`), on a Unix socket. The old `aida_docker_proxy` container is removed on the next start.
 
 </details>
 
@@ -358,7 +359,7 @@ rm -rf ~/AIDA "$(command -v aida)"
 That keeps your data. To delete it too (assessments, findings, certificates):
 
 ```bash
-docker volume rm aida_postgres_data aida_caddy_data aida_caddy_config
+docker volume rm aida_postgres_data aida_caddy_data aida_caddy_config aida_runner_socket
 docker image rm vasco0x4/aida-backend vasco0x4/aida-frontend vasco0x4/aida-pentest
 rm -rf ~/.aida
 ```

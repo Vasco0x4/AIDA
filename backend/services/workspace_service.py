@@ -117,7 +117,7 @@ class WorkspaceService:
             }
 
         result = await self._run_command([
-            "docker", "inspect", container_name,
+            "docker", "container", "inspect", container_name,
             "--format", "{{json .Mounts}}"
         ])
 

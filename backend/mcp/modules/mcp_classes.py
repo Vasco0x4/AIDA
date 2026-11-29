@@ -527,7 +527,7 @@ class AidaMCPService:
         try:
             # Check container status
             result = await self._run_command([
-                "docker", "inspect", self.current_container, "--format", "{{.State.Status}}"
+                "docker", "container", "inspect", self.current_container, "--format", "{{.State.Status}}"
             ])
 
             if not result["success"]:

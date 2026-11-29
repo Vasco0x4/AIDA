@@ -2,6 +2,10 @@
 """
 aida-runner: the only AIDA service with access to Docker.
 
+It also serves the backend's allowlisted Docker API for the legacy features
+(aida_docker_proxy.py, on a second socket: exec, inspect, list and start of
+the pentest containers, nothing else), when AIDA_DOCKER_PROXY_LISTEN is set.
+
 The backend asks it for agent containers (one per assessment) through a
 small HTTP API with a shared secret. In docker-compose.yml the runner has no
 network at all: it listens on a Unix socket in a volume that only the
@@ -1415,6 +1419,17 @@ def main() -> int:
         threading.Thread(target=_reconcile_forever, args=(runner, cfg.reconcile_seconds, stop),
                          daemon=True, name="reconcile").start()
 
+    proxy_server = None
+    if os.environ.get("AIDA_DOCKER_PROXY_LISTEN"):
+        import aida_docker_proxy
+        try:
+            proxy_server = aida_docker_proxy.serve_in_thread(
+                aida_docker_proxy.ProxyConfig.from_env())
+        except aida_docker_proxy.ConfigError as exc:
+            for line in str(exc).splitlines():
+                logger.error("docker proxy: %s", line)
+            return 2
+
     server = make_server(cfg, runner)
     # PID 1 in its container: without a handler, SIGTERM would be ignored.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
@@ -1426,10 +1441,22 @@ def main() -> int:
     finally:
         stop.set()
         server.server_close()
+        if proxy_server is not None:
+            proxy_server.server_close()
     return 0
+
+
+def healthcheck_all() -> int:
+    """The runner's API and, when it serves it, the Docker proxy."""
+    status = healthcheck(os.environ.get("AIDA_RUNNER_LISTEN", DEFAULT_LISTEN))
+    proxy_listen = os.environ.get("AIDA_DOCKER_PROXY_LISTEN")
+    if status == 0 and proxy_listen:
+        import aida_docker_proxy
+        status = aida_docker_proxy.healthcheck(proxy_listen)
+    return status
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--healthcheck"]:
-        sys.exit(healthcheck(os.environ.get("AIDA_RUNNER_LISTEN", DEFAULT_LISTEN)))
+        sys.exit(healthcheck_all())
     sys.exit(main())
