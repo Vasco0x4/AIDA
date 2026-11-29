@@ -15,6 +15,7 @@ import {
   latestSessionId,
   listSessions,
   mergeEvents,
+  mergeWorkers,
   normalizeEvent,
   parseCardResult,
   parseServerDate,
@@ -23,6 +24,7 @@ import {
   toolResultText,
   toolSummary,
   truncateOutput,
+  workersFromEvents,
 } from '../agentEvents.js';
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`../../components/agent/demo/${name}`, import.meta.url), 'utf8'));
@@ -216,4 +218,78 @@ test('state details from aida-agentd are objects: shown as short text', () => {
   ].map(normalizeEvent));
   const row = JSON.stringify(thread);
   assert.ok(row.includes('stopped from the console'));
+});
+
+// --- workers: the lead's sub-agents, one per mission ---------------------------------
+
+const ev = (id, type, data, sessionId = 'lead-1') =>
+  normalizeEvent({ id, type, session_id: sessionId, data, created_at: `2026-11-29T20:00:${String(id).padStart(2, '0')}Z` });
+const launch = (id, toolUseId, description) => ev(id, 'message.assistant', {
+  message_id: `m${id}`,
+  parent_tool_use_id: null,
+  blocks: [{ type: 'tool_use', name: 'Agent', tool_use_id: toolUseId,
+    input: { subagent_type: 'aida-worker', description, prompt: 'Your mission…' } }],
+});
+const inWorker = (id, parent, block) => ev(id, 'message.assistant', { message_id: `m${id}`, parent_tool_use_id: parent, blocks: [block] });
+const task = (id, subtype, data) => ev(id, 'message.system', { subtype, data });
+
+const workerRun = () => [
+  launch(1, 'call-a', 'API api1.lab'),
+  launch(2, 'call-b', 'Auth flow - app.lab'),
+  task(3, 'task_started', { task_id: 'ta', tool_use_id: 'call-a', description: 'API api1.lab', task_type: 'local_agent' }),
+  task(4, 'task_started', { task_id: 'tb', tool_use_id: 'call-b', description: 'Auth flow - app.lab', task_type: 'local_agent' }),
+  inWorker(5, 'call-a', { type: 'tool_use', name: 'Bash', tool_use_id: 'bash-1', input: { command: 'nmap -F api1.lab' } }),
+  inWorker(6, 'call-a', { type: 'tool_use', name: 'mcp__aida-mcp__add_card', tool_use_id: 'card-1',
+    input: { card_type: 'finding', title: 'api1.lab: IDOR', severity: 'HIGH' } }),
+  ev(7, 'message.tool_result', { tool_use_id: 'card-1', is_error: false, content: 'Finding added [ID: 12] (HIGH)', parent_tool_use_id: 'call-a' }),
+  task(8, 'task_progress', { task_id: 'ta', tool_use_id: 'call-a', description: 'Testing /orders', last_tool_name: 'Bash',
+    usage: { total_tokens: 3400, tool_uses: 6, duration_ms: 42000 } }),
+  task(9, 'task_notification', { task_id: 'tb', tool_use_id: 'call-b', status: 'completed', summary: 'No auth issue',
+    usage: { total_tokens: 9000, tool_uses: 14, duration_ms: 61000 } }),
+];
+
+test('workersFromEvents: one per launch, live figures, own commands and findings', () => {
+  const workers = workersFromEvents(workerRun(), 'lead-1');
+  assert.deepEqual(workers.map((w) => [w.mission, w.status, w.taskId]),
+    [['API api1.lab', 'running', 'ta'], ['Auth flow - app.lab', 'completed', 'tb']]);
+  const [a, b] = workers;
+  assert.equal(a.commands, 1);
+  assert.equal(a.findings, 1);
+  assert.deepEqual([a.totalTokens, a.toolUses, a.durationMs, a.activity, a.lastTool],
+    [3400, 6, 42000, 'Testing /orders', 'Bash']);
+  assert.equal(b.summary, 'No auth issue');
+  assert.equal(b.totalTokens, 9000);
+  // Another session's events are not this session's workers.
+  assert.deepEqual(workersFromEvents(workerRun(), 'other'), []);
+});
+
+test('workersFromEvents: ends by the launch result, a killed task, or the turn', () => {
+  const failed = [...workerRun(), ev(10, 'message.tool_result', { tool_use_id: 'call-a', is_error: true, content: 'crashed' })];
+  assert.equal(workersFromEvents(failed, 'lead-1')[0].status, 'failed');
+  const killed = [...workerRun(), task(10, 'task_updated', { task_id: 'ta', patch: { status: 'killed' } })];
+  assert.equal(workersFromEvents(killed, 'lead-1')[0].status, 'stopped');
+  const turnOver = [...workerRun(), ev(10, 'result', { subtype: 'success', is_error: false, num_turns: 3 })];
+  assert.deepEqual(workersFromEvents(turnOver, 'lead-1').map((w) => w.status), ['stopped', 'completed']);
+  // A background shell task is not a worker.
+  const shell = [task(1, 'task_started', { task_id: 'sh', description: 'tail -f', task_type: 'local_bash' })];
+  assert.deepEqual(workersFromEvents(shell, 'lead-1'), []);
+});
+
+test('mergeWorkers: cost and waiting commands from the backend', () => {
+  const fromEvents = workersFromEvents(workerRun(), 'lead-1');
+  const merged = mergeWorkers(fromEvents, [
+    { agent_id: 'ta', tool_use_id: 'call-a', mission: 'API api1.lab', status: 'running', total_tokens: 1000,
+      tool_uses: 2, duration_ms: 1000, cost_usd: 0.0042, commands: 3, waiting_approval: 1 },
+    { agent_id: 'tc', tool_use_id: 'call-c', mission: 'Host 10.0.0.9', status: 'completed', total_tokens: 50,
+      tool_uses: 1, duration_ms: 500, cost_usd: 0.001, commands: 0, waiting_approval: 0 },
+  ]);
+  assert.deepEqual(merged.map((w) => w.mission), ['API api1.lab', 'Auth flow - app.lab', 'Host 10.0.0.9']);
+  const [a, b, c] = merged;
+  assert.equal(a.costUsd, 0.0042);
+  assert.equal(a.waitingApproval, 1);
+  assert.equal(a.commands, 3); // the backend saw more checks than the loaded events
+  assert.equal(a.totalTokens, 3400); // the live figure is ahead of the backend's
+  assert.equal(b.costUsd, undefined);
+  assert.equal(c.status, 'completed');
+  assert.deepEqual(mergeWorkers(fromEvents, null), fromEvents);
 });

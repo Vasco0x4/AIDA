@@ -16,7 +16,7 @@ import os
 import re
 import uuid
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Deque, Dict, List, Optional, Tuple
 
 import claude_agent_sdk
@@ -32,7 +32,7 @@ from claude_agent_sdk import (
     ToolPermissionContext,
 )
 
-from . import AGENTD_VERSION, files, policy, protocol
+from . import AGENTD_VERSION, files, policy, protocol, workers
 from .channel import Channel
 from .config import MCP_SERVER_NAME, Config
 from .translate import INPUT_STRING_LIMIT, _clip_strings, clip, iter_texts, mentions_budget, translate
@@ -78,6 +78,9 @@ class SessionInfo:
     system_prompt: str
     env: Dict[str, str]
     max_turns: Optional[int] = None
+    # Workers the lead may launch (workers.clean_agents) and how many at once.
+    agents: Dict[str, dict] = field(default_factory=dict)
+    max_workers: Optional[int] = None
 
 
 @dataclass
@@ -204,6 +207,7 @@ class Agentd:
         self.info: Optional[SessionInfo] = None
         self.live: Optional[LiveClient] = None
         self.pending: Dict[str, PendingCheck] = {}
+        self.workers = workers.WorkerLimiter()
         self.claude_code_version: Optional[str] = None
         self.interrupting = False
         self.budget_hit = False
@@ -323,6 +327,8 @@ class Agentd:
             system_prompt=data.get("system_prompt") if isinstance(data.get("system_prompt"), str) else "",
             env=_clean_env(data.get("env")),
             max_turns=max_turns if isinstance(max_turns, int) and max_turns > 0 else None,
+            agents=workers.clean_agents(data.get("agents")),
+            max_workers=workers.clean_max_workers(data.get("max_workers")),
         )
         self._write_files()
         await self.set_state("starting")
@@ -439,9 +445,14 @@ class Agentd:
             strict_mcp_config=True,
             permission_mode="default",
             can_use_tool=self.can_use_tool,
-            # Claude Code runs read-only commands (ls, cat...) without asking:
-            # "ask" makes every Bash call reach can_use_tool, and AIDA.
-            hooks={"PreToolUse": [HookMatcher(matcher="Bash", hooks=[self.force_ask])]},
+            hooks={"PreToolUse": [
+                # Claude Code runs read-only commands (ls, cat...) without asking:
+                # "ask" makes every Bash call reach can_use_tool, and AIDA.
+                HookMatcher(matcher="Bash", hooks=[self.force_ask]),
+                # The cap on workers running at once (workers.WorkerLimiter).
+                HookMatcher(matcher="^(Task|Agent)$", hooks=[self.limit_workers]),
+            ]},
+            agents=workers.definitions(info.agents),
             env=env,
             model=info.model,
             resume=info.session_id if info.resume else None,
@@ -510,6 +521,7 @@ class Agentd:
                 log.info("interrupt before closing failed: %s", exc)
         self._deny_all(reason)
         await live.close()
+        self.workers.clear()
         self.interrupting = False
 
     async def _on_live_exit(self, live: LiveClient, error: Optional[BaseException]) -> None:
@@ -517,6 +529,7 @@ class Agentd:
             return  # closed on purpose
         self.live = None
         self._deny_all("session_error")
+        self.workers.clear()
         message = f"{type(error).__name__}: {error}" if error else "Claude Code exited"
         await self.error("cli_exited", message + self._stderr_tail())
         await self.set_state("error", {"code": "cli_exited"})
@@ -542,6 +555,7 @@ class Agentd:
             if isinstance(new_id, str) and self.info is not None and new_id != self.info.session_id:
                 log.info("Claude Code reports session %s (was %s)", new_id, self.info.session_id)
                 self.info.session_id = new_id
+        self.workers.observe(message)
         for kind, data in translate(message):
             await self.emit(kind, data)
         if any(mentions_budget(text) for text in iter_texts(message)):
@@ -569,6 +583,9 @@ class Agentd:
                 detail = {"subtype": message.subtype}
         self.interrupting = False
         self.budget_hit = False
+        # Workers run in the foreground (background ones are refused), so none
+        # outlives the turn: every slot is free again.
+        self.workers.clear()
         # Checks still waiting are not refused here: a background subagent
         # (Agent tool) keeps running, and asking, after the main turn ends.
         await self.set_state(state, detail)
@@ -580,6 +597,25 @@ class Agentd:
             "hookEventName": "PreToolUse",
             "permissionDecision": "ask",
             "permissionDecisionReason": "AIDA approves every Bash command",
+        }}
+
+    async def limit_workers(self, hook_input: Any, tool_use_id: Optional[str], context: Any) -> dict:
+        """PreToolUse on the sub-agent tool: the cap on workers running at once."""
+        hook_input = hook_input if isinstance(hook_input, dict) else {}
+        tool_input = hook_input.get("tool_input")
+        tool_input = tool_input if isinstance(tool_input, dict) else {}
+        use_id = tool_use_id or hook_input.get("tool_use_id")
+        info = self.info
+        reason = self.workers.check(use_id, tool_input,
+                                    info.max_workers if info else None,
+                                    info.agents.keys() if info else ())
+        if reason is None:
+            return {}
+        log.info("worker launch refused: %s", reason)
+        return {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
         }}
 
     async def can_use_tool(self, tool_name: str, tool_input: dict,

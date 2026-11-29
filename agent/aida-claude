@@ -22,6 +22,11 @@ fi
 if [ -f "$AIDA_DIR/mcp.json" ]; then
     args+=(--mcp-config "$AIDA_DIR/mcp.json")
 fi
+# The workers the lead may launch, one per mission (`aida run` writes the
+# backend's definitions here; "{}" when it has none).
+if [ -s "$AIDA_DIR/agents.json" ] && [ "$(cat "$AIDA_DIR/agents.json")" != "{}" ]; then
+    args+=(--agents "$(cat "$AIDA_DIR/agents.json")")
+fi
 if [ "${AIDA_SKIP_PERMISSIONS:-0}" = "1" ]; then
     args+=(--dangerously-skip-permissions)
 elif [ -n "${AIDA_PERMISSION_MODE:-}" ]; then

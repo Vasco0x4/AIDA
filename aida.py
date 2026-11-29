@@ -1597,6 +1597,9 @@ def agent_run(assessment, prompt, yes, model, permission_mode, preprompt, new_se
         _write_agent_file(container, f"{AGENT_HOME}/system-prompt.md", system_prompt)
         # The token goes through a private file, never through a command line.
         _write_agent_file(container, f"{AGENT_HOME}/terminal.env", _env_file(held["env"]))
+        # The workers the lead may launch (aida-claude passes them with --agents);
+        # "{}" from an older backend, so no stale definitions linger.
+        _write_agent_file(container, f"{AGENT_HOME}/agents.json", json.dumps(held.get("agents") or {}))
 
         env = {"AIDA_KEEP_SHELL": "1"}
         if yes:

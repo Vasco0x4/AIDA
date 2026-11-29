@@ -9,7 +9,8 @@ failed. It reads the hook's JSON on stdin and sends
 
     POST $AIDA_BACKEND_URL/api/agentd/command-log
     {"session_id", "mode": "web" | "terminal", "command", "stdout", "stderr",
-     "interrupted", "success", "tool_use_id", "duration_ms"}
+     "interrupted", "success", "tool_use_id", "duration_ms", "background",
+     "agent_id", "agent_type"}   (agent_*: set when a worker ran it)
 
 with Authorization: Bearer $AIDA_AGENT_KEY. Each output is cut at 256 KB.
 
@@ -70,6 +71,9 @@ def build(payload, environ):
         "tool_use_id": payload.get("tool_use_id"),
         "duration_ms": payload.get("duration_ms"),
         "background": bool(tool_input.get("run_in_background")),
+        # Claude Code sets these when a worker (sub-agent) ran the command.
+        "agent_id": payload.get("agent_id") if isinstance(payload.get("agent_id"), str) else None,
+        "agent_type": payload.get("agent_type") if isinstance(payload.get("agent_type"), str) else None,
     }
 
 

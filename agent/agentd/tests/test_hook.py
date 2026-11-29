@@ -33,7 +33,13 @@ def test_success(hook):
     body = hook.build(payload(), {"AIDA_SESSION_MODE": "web"})
     assert body == {"session_id": "s-1", "mode": "web", "command": "id", "stdout": "uid=1000(aida)",
                     "stderr": "", "interrupted": False, "success": True, "tool_use_id": "toolu_1",
-                    "duration_ms": 12, "background": False}
+                    "duration_ms": 12, "background": False, "agent_id": None, "agent_type": None}
+
+
+def test_a_workers_command_names_the_worker(hook):
+    body = hook.build(payload(agent_id="aaa15d1987b6255ed", agent_type="aida-worker"), {})
+    assert body["agent_id"] == "aaa15d1987b6255ed" and body["agent_type"] == "aida-worker"
+    assert hook.build(payload(agent_id=5), {})["agent_id"] is None
 
 
 def test_failure_and_terminal_mode(hook):
