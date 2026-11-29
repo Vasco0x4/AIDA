@@ -14,8 +14,26 @@ import {
   UserBubble,
 } from './ThreadItems';
 import { approvalReason } from '../../utils/agentApproval';
+import { isSubagentTool } from '../../utils/agentEvents';
 
 const PAGE = 250;
+
+/** toolUseId of every call inside a worker -> that worker's launch item. */
+function workerOwners(items) {
+  const owners = new Map();
+  const walk = (list, owner) => {
+    for (const it of list) {
+      if (it.toolUseId && owner) owners.set(it.toolUseId, owner);
+      if (it.children?.length) walk(it.children, it.kind === 'tool' && isSubagentTool(it.name) ? it : owner);
+    }
+  };
+  walk(items, null);
+  return owners;
+}
+
+const scrollToApproval = (id) => {
+  document.getElementById(`approval-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+};
 
 function countDeep(items) {
   let n = 0;
@@ -84,11 +102,25 @@ const AgentThread = ({
   banner = null,
   empty = null,
   working = false,
+  workersByTool = null,
 }) => {
   const ref = useRef(null);
   const contentRef = useRef(null);
   const [limit, setLimit] = useState(PAGE);
   const pendingCount = approvals.unmatched.filter((r) => r.status === 'pending').length;
+  const owners = useMemo(() => workerOwners(items), [items]);
+  const pendingIds = useMemo(() => {
+    const ids = new Set();
+    for (const [toolUseId, r] of approvals.byTool) if (r.status === 'pending') ids.add(toolUseId);
+    return ids;
+  }, [approvals]);
+  const pendingInside = (item) => (item.children || []).some(
+    (c) => (c.toolUseId && pendingIds.has(c.toolUseId)) || pendingInside(c),
+  );
+  // Workers' commands that wait: listed on top, a worker's thread may be far up.
+  const waitingInWorkers = [...pendingIds]
+    .filter((id) => owners.has(id))
+    .map((id) => ({ request: approvals.byTool.get(id), owner: owners.get(id) }));
   const tail = useMemo(() => countDeep(items), [items]) + optimistic.length * 1000 + pendingCount * 100000;
   useStickToBottom(ref, contentRef, tail);
 
@@ -99,16 +131,19 @@ const AgentThread = ({
   });
 
   const card = (request, origin = null) => (
-    <ApprovalCard
-      key={`approval-${request.id}`}
-      request={request}
-      reason={reasonFor(request)}
-      timeoutSeconds={approvalContext.timeoutSeconds}
-      onDecide={onDecide}
-      onExpire={onApprovalExpire}
-      origin={origin}
-    />
+    <div key={`approval-${request.id}`} id={`approval-${request.id}`} className="scroll-mt-24">
+      <ApprovalCard
+        request={request}
+        reason={reasonFor(request)}
+        timeoutSeconds={approvalContext.timeoutSeconds}
+        onDecide={onDecide}
+        onExpire={onApprovalExpire}
+        origin={origin}
+      />
+    </div>
   );
+
+  const workerName = (launch) => workersByTool?.get(launch.toolUseId)?.mission || launch.input?.description || 'Worker';
 
   const renderItem = (item, depth) => {
     switch (item.kind) {
@@ -121,8 +156,17 @@ const AgentThread = ({
       case 'tool': {
         const request = item.toolUseId ? approvals.byTool.get(item.toolUseId) : null;
         const waiting = request?.status === 'pending' && item.status === 'running';
+        const worker = isSubagentTool(item.name) && item.toolUseId ? workersByTool?.get(item.toolUseId) || null : null;
         return (
-          <ToolRow key={item.key} item={item} assessmentId={assessmentId} request={request} approvalSlot={waiting ? card(request) : null}>
+          <ToolRow
+            key={item.key}
+            item={item}
+            assessmentId={assessmentId}
+            request={request}
+            approvalSlot={waiting ? card(request) : null}
+            worker={worker}
+            hasPending={isSubagentTool(item.name) && pendingInside(item)}
+          >
             {item.children.length ? item.children.map((c) => renderItem(c, depth + 1)) : null}
           </ToolRow>
         );
@@ -154,6 +198,24 @@ const AgentThread = ({
     <div ref={ref} className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6" aria-live="polite" aria-relevant="additions">
       <div ref={contentRef} className="mx-auto max-w-3xl space-y-3">
         {banner}
+        {waitingInWorkers.length > 0 && (
+          <div className="sticky top-0 z-10 rounded-lg border border-amber-300 bg-amber-50/95 px-3 py-2 text-xs text-amber-900 shadow-sm backdrop-blur dark:border-amber-800 dark:bg-amber-950/90 dark:text-amber-200" role="status">
+            <div className="font-semibold">
+              Waiting for you: {waitingInWorkers.length} command{waitingInWorkers.length === 1 ? '' : 's'} from workers
+            </div>
+            <ul className="mt-1 space-y-0.5">
+              {waitingInWorkers.map(({ request, owner }) => (
+                <li key={request.id} className="flex min-w-0 items-center gap-2">
+                  <span className="min-w-0 truncate font-mono">{request.command}</span>
+                  <span className="flex-shrink-0 text-amber-700 dark:text-amber-400">· {workerName(owner)}</span>
+                  <button type="button" onClick={() => scrollToApproval(request.id)} className="ml-auto flex-shrink-0 font-medium underline-offset-2 hover:underline">
+                    Show
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {nothing && empty}
         {hidden > 0 && (
           <div className="text-center">

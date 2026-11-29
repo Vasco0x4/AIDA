@@ -587,6 +587,161 @@ export function sessionStats(events, sessionId) {
   };
 }
 
+const TASK_SUBTYPES = new Set(['task_started', 'task_progress', 'task_notification', 'task_updated']);
+const WORKER_END = { completed: 'completed', failed: 'failed', stopped: 'stopped', killed: 'stopped' };
+const count = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : null);
+
+function applyUsage(worker, usage) {
+  const u = asRecord(usage);
+  if (!u) return;
+  if (count(u.total_tokens) !== null) worker.totalTokens = count(u.total_tokens);
+  if (count(u.tool_uses) !== null) worker.toolUses = count(u.tool_uses);
+  if (count(u.duration_ms) !== null) worker.durationMs = count(u.duration_ms);
+}
+
+/**
+ * The workers of one session: the sub-agents its lead launched, one per
+ * mission (a target, or an area such as the authentication flow), in launch
+ * order. From the lead's Agent/Task calls and the task_* events aida-agentd
+ * relays; each worker's commands and findings are its own calls
+ * (parent_tool_use_id). A foreground worker can't outlive the lead's turn:
+ * one still running at the turn's result was stopped.
+ */
+export function workersFromEvents(events, sessionId) {
+  const sids = sessionOfEvents(events);
+  const list = [];
+  const byLaunch = new Map(); // the lead's Agent/Task tool_use_id -> worker
+  const byTask = new Map(); // Claude Code's task id (= agent_id) -> worker
+  const cards = new Map(); // a worker's add_card tool_use_id -> worker
+  events.forEach((e, i) => {
+    if (sessionId !== undefined && sids[i] !== sessionId) return;
+    const d = e.data || {};
+    if (e.type === 'message.assistant') {
+      const parent = d.parent_tool_use_id || null;
+      for (const b of d.blocks || []) {
+        if (b.type !== 'tool_use') continue;
+        if (!parent && isSubagentTool(b.name) && b.tool_use_id) {
+          const input = asRecord(b.input) || {};
+          const worker = {
+            key: b.tool_use_id,
+            toolUseId: b.tool_use_id,
+            taskId: null,
+            mission: input.description || input.subagent_type || 'Worker',
+            status: 'running',
+            activity: null,
+            lastTool: null,
+            totalTokens: 0,
+            toolUses: 0,
+            durationMs: null,
+            summary: null,
+            commands: 0,
+            findings: 0,
+            startedAt: e.at,
+            endedAt: null,
+          };
+          byLaunch.set(b.tool_use_id, worker);
+          list.push(worker);
+        } else if (parent && byLaunch.has(parent)) {
+          const worker = byLaunch.get(parent);
+          if (isCommandTool(b.name)) worker.commands += 1;
+          if (isAddCardTool(b.name) && b.tool_use_id) cards.set(b.tool_use_id, worker);
+        }
+      }
+    } else if (e.type === 'message.tool_result') {
+      const worker = byLaunch.get(d.tool_use_id);
+      if (worker && worker.status === 'running') {
+        worker.status = d.is_error ? 'failed' : 'completed';
+        worker.endedAt = e.at;
+      }
+      const owner = cards.get(d.tool_use_id);
+      if (owner && !d.is_error && parseCardResult(toolResultText(d.content)).cardId !== null) owner.findings += 1;
+    } else if (e.type === 'message.system' && TASK_SUBTYPES.has(d.subtype)) {
+      const t = asRecord(d.data) || {};
+      const worker = (t.task_id && byTask.get(t.task_id)) || (t.tool_use_id && byLaunch.get(t.tool_use_id)) || null;
+      if (!worker) return; // not a worker (a background shell...), or its launch isn't loaded
+      if (t.task_id && !worker.taskId) {
+        worker.taskId = t.task_id;
+        byTask.set(t.task_id, worker);
+      }
+      if (d.subtype === 'task_started') {
+        if (t.description) worker.mission = t.description;
+      } else if (d.subtype === 'task_progress') {
+        applyUsage(worker, t.usage);
+        if (t.description) worker.activity = t.description;
+        if (t.last_tool_name) worker.lastTool = t.last_tool_name;
+      } else {
+        const end = WORKER_END[t.status ?? asRecord(t.patch)?.status];
+        if (end) {
+          worker.status = end;
+          worker.endedAt = worker.endedAt || e.at;
+        }
+        if (t.summary) worker.summary = t.summary;
+        applyUsage(worker, t.usage);
+      }
+    } else if (e.type === 'result') {
+      for (const worker of list) {
+        if (worker.status === 'running') {
+          worker.status = 'stopped';
+          worker.endedAt = e.at;
+        }
+      }
+    }
+  });
+  return list;
+}
+
+/**
+ * Workers from the events, completed with the backend's view of them
+ * (GET .../agent/session `workers`): their cost and the commands waiting for
+ * approval. A worker only the backend knows (events not loaded) is kept.
+ */
+export function mergeWorkers(fromEvents, fromStatus) {
+  const status = Array.isArray(fromStatus) ? fromStatus : [];
+  const used = new Set();
+  const merged = fromEvents.map((w) => {
+    const s = status.find((x) => (x.tool_use_id && x.tool_use_id === w.toolUseId) || (w.taskId && x.agent_id === w.taskId));
+    if (!s) return w;
+    used.add(s);
+    return {
+      ...w,
+      taskId: w.taskId || s.agent_id,
+      // A terminal status wins over "running", whichever side has it.
+      status: w.status !== 'running' ? w.status : (s.status || w.status),
+      totalTokens: Math.max(w.totalTokens, s.total_tokens || 0),
+      toolUses: Math.max(w.toolUses, s.tool_uses || 0),
+      durationMs: Math.max(w.durationMs || 0, s.duration_ms || 0) || null,
+      summary: w.summary || s.summary || null,
+      activity: w.activity || s.activity || null,
+      commands: Math.max(w.commands, s.commands || 0),
+      costUsd: s.cost_usd ?? null,
+      waitingApproval: s.waiting_approval || 0,
+    };
+  });
+  for (const s of status) {
+    if (used.has(s)) continue;
+    merged.push({
+      key: s.tool_use_id || s.agent_id,
+      toolUseId: s.tool_use_id || null,
+      taskId: s.agent_id,
+      mission: s.mission || 'Worker',
+      status: s.status || 'running',
+      activity: s.activity || null,
+      lastTool: s.last_tool || null,
+      totalTokens: s.total_tokens || 0,
+      toolUses: s.tool_uses || 0,
+      durationMs: s.duration_ms || null,
+      summary: s.summary || null,
+      commands: s.commands || 0,
+      findings: 0,
+      costUsd: s.cost_usd ?? null,
+      waitingApproval: s.waiting_approval || 0,
+      startedAt: s.started_at || null,
+      endedAt: s.ended_at || null,
+    });
+  }
+  return merged;
+}
+
 /** The last `state` of a session in the events, or null. */
 export function lastStateOf(events, sessionId) {
   const sids = sessionOfEvents(events);

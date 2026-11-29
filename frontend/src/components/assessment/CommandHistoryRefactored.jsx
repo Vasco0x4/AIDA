@@ -36,7 +36,8 @@ const CommandHistory = ({ commands }) => {
     if (searchTerm) {
       filtered = filtered.filter(cmd =>
         cmd.command.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        cmd.phase?.toLowerCase().includes(searchTerm.toLowerCase())
+        cmd.phase?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        cmd.agent_mission?.toLowerCase().includes(searchTerm.toLowerCase())
       );
     }
 
@@ -164,7 +165,14 @@ const CommandHistory = ({ commands }) => {
                       {cmd.execution_time.toFixed(1)}s
                     </span>
                   )}
-                  {cmd.phase && (
+                  {cmd.agent_mission ? (
+                    <span
+                      className="max-w-[12rem] truncate px-1.5 py-0.5 bg-primary-50 dark:bg-primary-950 text-primary-800 dark:text-primary-300 rounded text-xs"
+                      title={`Run by the worker: ${cmd.agent_mission}`}
+                    >
+                      Worker · {cmd.agent_mission}
+                    </span>
+                  ) : cmd.phase && (
                     <span className="px-1.5 py-0.5 bg-gray-100 dark:bg-neutral-800 text-gray-700 dark:text-neutral-300 rounded text-xs">
                       {cmd.phase.replace('Phase ', 'P')}
                     </span>

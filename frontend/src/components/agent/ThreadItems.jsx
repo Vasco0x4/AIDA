@@ -162,9 +162,32 @@ const StatusIcon = ({ status, request }) => {
  * One tool call on one folded line: chevron, icon, the command in mono, the
  * time it took, its state. Open, it shows the input and the output (first
  * lines; the full output of a command is in Command History).
- * A sub-agent call (Task) shows its own thread under it, indented.
+ * A sub-agent call (Task) shows its own thread under it, indented: a worker,
+ * with its state and figures (`worker`). It opens by itself while one of its
+ * commands waits for an approval (`hasPending`), so the card is never hidden.
  */
-export const ToolRow = ({ item, assessmentId, request, approvalSlot, children }) => {
+const WORKER_CHIP = {
+  running: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300',
+  completed: 'bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300',
+  failed: 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300',
+  stopped: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300',
+};
+const WORKER_WORD = { running: 'Running', completed: 'Done', failed: 'Failed', stopped: 'Stopped' };
+
+const WorkerChip = ({ worker, hasPending }) => {
+  if (!worker) return null;
+  const word = hasPending ? 'Waiting for you' : WORKER_WORD[worker.status] || 'Running';
+  const tone = hasPending ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300' : WORKER_CHIP[worker.status] || WORKER_CHIP.running;
+  const bits = [worker.toolUses ? `${worker.toolUses} tools` : null, worker.commands ? `${worker.commands} cmds` : null].filter(Boolean);
+  return (
+    <span className="flex flex-shrink-0 items-center gap-1.5">
+      {bits.length > 0 && <span className="hidden text-[11px] tabular-nums text-neutral-400 sm:inline dark:text-neutral-500">{bits.join(' · ')}</span>}
+      <span className={`rounded px-1.5 py-px text-[10px] font-medium ${tone}`}>{word}</span>
+    </span>
+  );
+};
+
+export const ToolRow = ({ item, assessmentId, request, approvalSlot, worker = null, hasPending = false, children }) => {
   const subagent = isSubagentTool(item.name);
   const [open, setOpen] = useState(false);
   const [showChildren, setShowChildren] = useState(true);
@@ -173,13 +196,14 @@ export const ToolRow = ({ item, assessmentId, request, approvalSlot, children })
   const intent = toolIntent(item.name, item.input);
   const summary = toolSummary(item.name, item.input);
   const command = isCommandTool(item.name);
-  const label = subagent ? 'Sub-agent' : command && item.name === 'Bash' ? null : toolLabel(item.name);
+  const label = subagent ? 'Worker' : command && item.name === 'Bash' ? null : toolLabel(item.name);
   const output = item.result ? truncateOutput(item.result.text) : null;
   const duration = item.durationMs !== null ? formatDuration(item.durationMs) : '';
-  const expanded = subagent ? showChildren : open;
+  const childrenShown = subagent && (showChildren || hasPending);
+  const expanded = subagent ? childrenShown : open;
 
   return (
-    <div className="min-w-0">
+    <div className="min-w-0 scroll-mt-4 rounded-md" id={subagent && item.toolUseId ? `worker-${item.toolUseId}` : undefined}>
       <button
         type="button"
         onClick={() => (subagent ? setShowChildren((v) => !v) : setOpen((v) => !v))}
@@ -193,6 +217,7 @@ export const ToolRow = ({ item, assessmentId, request, approvalSlot, children })
         <span className={`min-w-0 flex-1 truncate text-[0.8125rem] text-neutral-800 dark:text-neutral-200 ${subagent ? '' : 'font-mono'}`}>
           {summary || <span className="text-neutral-400">{toolLabel(item.name)}</span>}
         </span>
+        {subagent && <WorkerChip worker={worker} hasPending={hasPending} />}
         <span className="flex-shrink-0 text-[11px] tabular-nums text-neutral-400 dark:text-neutral-500">{duration}</span>
         <StatusIcon status={item.status} request={request} />
       </button>
@@ -235,20 +260,20 @@ export const ToolRow = ({ item, assessmentId, request, approvalSlot, children })
 
       {approvalSlot && <div className="ml-[26px] mt-1.5 mb-2">{approvalSlot}</div>}
 
-      {subagent && showChildren && (
+      {childrenShown && (
         <div className="ml-[13px] mt-1 border-l-2 border-neutral-200 pl-3.5 space-y-2 dark:border-neutral-700">
           {children}
           {item.result && (
             <details className="group">
               <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 py-0.5 text-xs text-neutral-500 hover:text-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-200 [&::-webkit-details-marker]:hidden">
                 <ChevronRight className="w-3 h-3 transition-transform group-open:rotate-90" aria-hidden />
-                {item.result.isError ? 'Sub-agent failed' : 'Sub-agent report'}
+                {item.result.isError ? 'Worker failed' : 'Worker report'}
               </summary>
               <pre className={`${PRE} ${item.result.isError ? PRE_ERROR : PRE_TONE} mt-1 max-h-80`}>{truncateOutput(item.result.text, { maxLines: 80 }).text}</pre>
             </details>
           )}
           {!item.result && item.status === 'running' && (
-            <p className="flex items-center gap-1.5 text-xs text-neutral-400"><Loader2 className="w-3 h-3 animate-spin" aria-hidden />Sub-agent working…</p>
+            <p className="flex items-center gap-1.5 text-xs text-neutral-400"><Loader2 className="w-3 h-3 animate-spin" aria-hidden />Working on its mission…</p>
           )}
         </div>
       )}

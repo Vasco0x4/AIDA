@@ -10,7 +10,9 @@ import AgentComposer from '../components/agent/AgentComposer';
 import AgentRail from '../components/agent/AgentRail';
 import TerminalLaunch from '../components/agent/TerminalLaunch';
 import { AlertTriangle, ArrowLeft, Bot, ChevronDown, ChevronRight, Loader2, Pause, RefreshCw, RotateCcw, Square, Terminal } from '../components/icons';
-import { buildThread, flattenCalls, latestSessionId, listSessions, parseServerDate, sessionStats } from '../utils/agentEvents';
+import {
+  buildThread, flattenCalls, latestSessionId, listSessions, mergeWorkers, parseServerDate, sessionStats, workersFromEvents,
+} from '../utils/agentEvents';
 import { matchApprovals } from '../utils/agentApproval';
 import { canStop, composerMode, effectiveAgentState, isActiveState } from '../utils/agentStatus';
 
@@ -135,6 +137,17 @@ const AgentConsole = () => {
   const waitingApproval = pending.some((p) => p.status === 'pending' && (p.phase === 'agent' || [...approvals.byTool.values()].includes(p)));
   const state = effectiveAgentState({ statusAvailable, status, waitingApproval });
   const stats = useMemo(() => sessionStats(events, viewingId ?? undefined), [events, viewingId]);
+  // The lead's workers (one per mission): live from the events, cost and
+  // waiting commands from the backend (latest session only).
+  const statusWorkers = status?.workers;
+  const workers = useMemo(() => {
+    const fromEvents = workersFromEvents(events, viewingId ?? undefined);
+    return viewingEarlier ? fromEvents : mergeWorkers(fromEvents, statusWorkers);
+  }, [events, viewingId, viewingEarlier, statusWorkers]);
+  const workersByTool = useMemo(
+    () => new Map(workers.filter((w) => w.toolUseId).map((w) => [w.toolUseId, w])),
+    [workers],
+  );
   const earlier = useMemo(() => sessions.filter((s) => s.id !== currentId).reverse(), [sessions, currentId]);
   const comp = composerMode({ state, viewingId, currentId, budget: status?.budget });
 
@@ -190,6 +203,15 @@ const AgentConsole = () => {
     await agent.send(text, { mode, sessionId: mode === 'resume' ? comp.sessionId : null, ...opts });
     setViewing(null);
     setNewSession(false);
+  };
+
+  // From the Agents list: bring the worker's thread into view, briefly outlined.
+  const focusWorker = (toolUseId) => {
+    const el = document.getElementById(`worker-${toolUseId}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    el.classList.add('ring-2', 'ring-primary-300', 'dark:ring-primary-700');
+    window.setTimeout(() => el.classList.remove('ring-2', 'ring-primary-300', 'dark:ring-primary-700'), 1600);
   };
 
   const onStop = () => {
@@ -363,6 +385,7 @@ const AgentConsole = () => {
             banner={banner}
             empty={empty}
             working={!viewingEarlier && (state === 'running' || state === 'starting')}
+            workersByTool={workersByTool}
           />
           <AgentComposer
             mode={agent.phase === 'ready' ? comp.mode : null}
@@ -379,6 +402,10 @@ const AgentConsole = () => {
 
         <aside className="min-h-0 overflow-y-auto rounded-lg border border-neutral-200 bg-white dark:border-neutral-700 dark:bg-neutral-800" aria-label="Agent settings and activity">
           <AgentRail
+            lead={{ state: viewingEarlier ? 'ended' : state }}
+            workers={workers}
+            maxWorkers={status?.max_workers ?? null}
+            onFocusWorker={focusWorker}
             models={allowed}
             model={model}
             onModelChange={onModelChange}

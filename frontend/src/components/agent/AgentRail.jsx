@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, Container, Cpu, History, RotateCcw, Shield, Activity, Gauge } from '../icons';
-import { parseServerDate } from '../../utils/agentEvents';
+import { AlertTriangle, Bot, Container, Cpu, GitFork, History, RotateCcw, Shield, Activity } from '../icons';
+import { formatDuration, parseServerDate } from '../../utils/agentEvents';
 
 const Section = ({ title, icon: Icon, children, aside = null }) => (
   <section className="border-b border-neutral-200 px-4 py-3.5 last:border-b-0 dark:border-neutral-700">
@@ -15,39 +15,126 @@ const Section = ({ title, icon: Icon, children, aside = null }) => (
 );
 
 const money = (v) => `$${Number(v || 0).toFixed(2)}`;
+const cents = (v) => (v === null || v === undefined ? null : Number(v) < 0.01 ? `$${Number(v).toFixed(4)}` : money(v));
 const tokens = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
 
-/** Budget: the gateway's counter (status.budget), else the assessment policy (1a). */
+/**
+ * Budget, on one line: the gateway's counter (status.budget), else the
+ * assessment policy (1a). The tokens it also caps stay in the tooltip.
+ */
 export const BudgetBar = ({ budget, policy }) => {
   const spent = budget?.spent_usd ?? policy?.spent_usd ?? null;
   const cap = budget?.cap_usd ?? policy?.budget_usd ?? null;
   if (spent === null && cap === null) {
-    return <p className="text-xs text-neutral-500 dark:text-neutral-400">No budget information yet.</p>;
+    return <p className="text-[11px] text-neutral-500 dark:text-neutral-400">Budget: no information yet.</p>;
   }
   const pct = cap ? Math.min(100, (Number(spent) / Number(cap)) * 100) : 0;
   const tone = pct >= 100 ? 'bg-red-500' : pct >= 80 ? 'bg-amber-500' : 'bg-emerald-500';
-  const usedTokens = budget?.tokens;
   const capTokens = budget?.cap_tokens ?? policy?.budget_tokens;
+  const title = capTokens ? `Token cap for models without a price: ${tokens(capTokens)}` : undefined;
   return (
-    <div>
-      <div className="flex items-baseline justify-between text-sm">
-        <span className="font-semibold tabular-nums text-neutral-900 dark:text-neutral-100">{money(spent)}</span>
-        <span className="text-xs text-neutral-500 dark:text-neutral-400">{cap !== null ? `of ${money(cap)}` : 'no $ cap'}</span>
-      </div>
+    <div className="flex items-center gap-2 text-[11px] text-neutral-500 dark:text-neutral-400" title={title}>
+      <span className="flex-shrink-0">Budget</span>
       {cap !== null && (
-        <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-neutral-200 dark:bg-neutral-700" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100} aria-label="Budget spent">
+        <div className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-neutral-200 dark:bg-neutral-700" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100} aria-label="Budget spent">
           <div className={`h-full rounded-full ${tone}`} style={{ width: `${Math.max(pct, spent > 0 ? 2 : 0)}%` }} />
         </div>
       )}
-      {(usedTokens !== undefined || capTokens) && (
-        <p className="mt-1.5 text-[11px] text-neutral-500 dark:text-neutral-400">
-          {usedTokens !== undefined && usedTokens !== null
-            ? `${tokens(usedTokens)} tokens${capTokens ? ` of ${tokens(capTokens)}` : ''}`
-            : `Token cap: ${tokens(capTokens)}`}
+      <span className="flex-shrink-0 tabular-nums">
+        <span className="font-medium text-neutral-800 dark:text-neutral-100">{money(spent)}</span>
+        {cap !== null ? ` / ${money(cap)}` : ''}
+      </span>
+      <Link to="/settings?tab=ai" className="flex-shrink-0 text-primary-700 hover:underline dark:text-primary-400" aria-label="Change the budget in Settings › AI">Edit</Link>
+    </div>
+  );
+};
+
+const WORKER_STATE = {
+  running: { label: 'Running', dot: 'bg-emerald-500 animate-pulse' },
+  completed: { label: 'Done', dot: 'bg-neutral-400 dark:bg-neutral-500' },
+  failed: { label: 'Failed', dot: 'bg-red-500' },
+  stopped: { label: 'Stopped', dot: 'bg-amber-500' },
+};
+
+const LEAD_STATE = {
+  starting: 'Starting',
+  running: 'Working',
+  waiting_approval: 'Waiting for you',
+  idle: 'Idle',
+  interrupted: 'Interrupted',
+  budget_reached: 'Budget reached',
+  held_by_terminal: 'In the terminal',
+  ended: 'Ended',
+  error: 'Error',
+};
+
+/** One worker: its mission, state, and what it did so far. */
+const WorkerRow = ({ worker, onFocus }) => {
+  const s = WORKER_STATE[worker.status] || WORKER_STATE.running;
+  const metrics = [
+    worker.toolUses ? `${worker.toolUses} tool${worker.toolUses === 1 ? '' : 's'}` : null,
+    worker.commands ? `${worker.commands} cmd${worker.commands === 1 ? '' : 's'}` : null,
+    worker.findings ? `${worker.findings} finding${worker.findings === 1 ? '' : 's'}` : null,
+    worker.totalTokens ? `${tokens(worker.totalTokens)} tok` : null,
+    worker.durationMs ? formatDuration(worker.durationMs) : null,
+    cents(worker.costUsd),
+  ].filter(Boolean);
+  const note = worker.status === 'running' ? worker.activity : worker.summary;
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={() => onFocus?.(worker.toolUseId)}
+        disabled={!worker.toolUseId || !onFocus}
+        className="block w-full rounded-md px-2 py-1.5 text-left hover:bg-neutral-50 disabled:cursor-default disabled:hover:bg-transparent dark:hover:bg-neutral-800/70"
+        title={worker.toolUseId ? 'Show this worker in the thread' : undefined}
+      >
+        <span className="flex items-center gap-1.5">
+          <span className={`h-1.5 w-1.5 flex-shrink-0 rounded-full ${s.dot}`} aria-hidden />
+          <span className="min-w-0 flex-1 truncate text-xs font-medium text-neutral-800 dark:text-neutral-100">{worker.mission}</span>
+          {worker.waitingApproval > 0 ? (
+            <span className="flex-shrink-0 rounded bg-amber-100 px-1 text-[10px] font-medium text-amber-800 dark:bg-amber-900/50 dark:text-amber-300">Waiting</span>
+          ) : (
+            <span className="flex-shrink-0 text-[10px] text-neutral-500 dark:text-neutral-400">{s.label}</span>
+          )}
+        </span>
+        {metrics.length > 0 && (
+          <span className="mt-0.5 block truncate pl-3 text-[11px] tabular-nums text-neutral-500 dark:text-neutral-400">{metrics.join(' · ')}</span>
+        )}
+        {note && <span className="mt-0.5 block truncate pl-3 text-[11px] italic text-neutral-400 dark:text-neutral-500" title={note}>{note}</span>}
+      </button>
+    </li>
+  );
+};
+
+/**
+ * The agents of the session: the lead, then one line per worker it launched
+ * (one per mission: an API, a host, the authentication flow...).
+ */
+const AgentsSection = ({ lead, workers, maxWorkers, onFocusWorker, budget, policy }) => {
+  const running = workers.filter((w) => w.status === 'running').length;
+  return (
+    <Section title="Agents" icon={GitFork} aside={maxWorkers ? `${running}/${maxWorkers} in parallel` : null}>
+      <ul className="space-y-0.5">
+        <li className="flex items-center gap-1.5 px-2 py-1">
+          <Bot className="h-3.5 w-3.5 flex-shrink-0 text-neutral-500 dark:text-neutral-400" aria-hidden />
+          <span className="text-xs font-medium text-neutral-800 dark:text-neutral-100">Lead</span>
+          <span className="min-w-0 flex-1 truncate text-[11px] text-neutral-500 dark:text-neutral-400">
+            {lead?.state ? LEAD_STATE[lead.state] || lead.state : 'Not started'}
+            {workers.length > 0 ? ` · ${workers.length} worker${workers.length === 1 ? '' : 's'}` : ''}
+          </span>
+        </li>
+        {workers.map((w) => <WorkerRow key={w.key} worker={w} onFocus={onFocusWorker} />)}
+      </ul>
+      {workers.length === 0 && (
+        <p className="mt-1 px-2 text-[11px] leading-snug text-neutral-500 dark:text-neutral-400">
+          The lead launches one worker per mission (an API, a host, the authentication flow…) and runs them in parallel.
         </p>
       )}
-      <Link to="/settings?tab=ai" className="mt-1 inline-block text-[11px] text-primary-700 hover:underline dark:text-primary-400">Change in Settings › AI</Link>
-    </div>
+      <div className="mt-2.5 px-2">
+        <BudgetBar budget={budget} policy={policy} />
+      </div>
+    </Section>
   );
 };
 
@@ -128,10 +215,14 @@ const sessionWhen = (at) => {
 };
 
 /**
- * The console's right panel: model, approvals, budget, activity, container
- * and earlier sessions.
+ * The console's right panel: the agents (lead and workers, with the budget
+ * on one line), model, approvals, activity, container and earlier sessions.
  */
 const AgentRail = ({
+  lead = null,
+  workers = [],
+  maxWorkers = null,
+  onFocusWorker = null,
   models,
   model,
   onModelChange,
@@ -165,6 +256,8 @@ const AgentRail = ({
 
   return (
     <div className="text-sm">
+      <AgentsSection lead={lead} workers={workers} maxWorkers={maxWorkers} onFocusWorker={onFocusWorker} budget={budget} policy={policy} />
+
       <Section title="Model" icon={Cpu}>
         {models.length ? (
           <select
@@ -201,10 +294,6 @@ const AgentRail = ({
           </p>
         )}
         <Link to="/commands?tab=approval" className="mt-1.5 inline-block text-[11px] text-primary-700 hover:underline dark:text-primary-400">Edit command settings</Link>
-      </Section>
-
-      <Section title="Budget" icon={Gauge}>
-        <BudgetBar budget={budget} policy={policy} />
       </Section>
 
       <Section title="Activity" icon={Activity} aside={viewingId && currentId && viewingId !== currentId ? 'earlier session' : 'this session'}>

@@ -77,6 +77,7 @@ const CommandHistory = ({ commands }) => {
                   <span>Return code: {cmd.returncode}</span>
                   {cmd.container_name && <span>Container: {cmd.container_name}</span>}
                   {cmd.phase && <span>Phase: {cmd.phase}</span>}
+                  {cmd.agent_mission && <span>Worker: {cmd.agent_mission}</span>}
                 </div>
               </div>
             )}
