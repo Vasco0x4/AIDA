@@ -103,6 +103,49 @@ def apply_task_event(assessment_id: int, session_id: Optional[str], event: dict)
         return change
 
 
+def close_by_launch(session_id: Optional[str], tool_use_id: Optional[str], is_error: bool) -> bool:
+    """Close the worker whose launch (the lead's Agent call) just returned.
+
+    A foreground worker reports by the tool_result of its launch, and may send
+    no terminal task_notification (the Users worker did, the Products one did
+    not). The launch's tool_use_id is on the row. Returns True if it changed.
+    """
+    if not session_id or not _id(tool_use_id):
+        return False
+    with SessionLocal() as db:
+        row = (db.query(AgentWorker)
+               .filter(AgentWorker.session_id == session_id,
+                       AgentWorker.tool_use_id == tool_use_id,
+                       AgentWorker.status == "running")
+               .first())
+        if row is None:
+            return False
+        row.status = "failed" if is_error else "completed"
+        row.ended_at = row.ended_at or datetime.now(timezone.utc)
+        db.commit()
+        return True
+
+
+def close_running(session_id: Optional[str]) -> bool:
+    """Stop any workers still running when the lead's turn ends (safety net).
+
+    Foreground workers can't outlive the lead's turn; one still open at a
+    terminal session state crashed or was cut. Returns True if any changed.
+    """
+    if not session_id:
+        return False
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as db:
+        rows = (db.query(AgentWorker)
+                .filter(AgentWorker.session_id == session_id, AgentWorker.status == "running")
+                .all())
+        for row in rows:
+            row.status, row.ended_at = "stopped", row.ended_at or now
+        if rows:
+            db.commit()
+        return bool(rows)
+
+
 def _iso(value: Optional[datetime]) -> Optional[str]:
     return value.isoformat() if value else None
 

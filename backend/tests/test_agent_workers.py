@@ -209,6 +209,48 @@ async def test_task_events_feed_the_workers(backend, setup, db):
     await console.close()
 
 
+async def test_a_worker_closes_by_its_launch_and_at_the_turns_end(backend, setup, db):
+    admin, assessment, key = setup
+    console = Console(backend, admin)
+    await console.watch(assessment.id)
+    fake = FakeAgentd(backend, key)
+    await fake.connect()
+    sid = str(uuid.uuid4())
+    await fake.send("state", {"state": "running"}, sid)
+    await console.event("agent_status")
+    # Two workers start; neither sends a terminal task event (the Products
+    # worker's case in the e2e: it only returns through its launch result).
+    for tid, call_id, mission in [("p", "call-p", "Products"), ("u", "call-u", "Users")]:
+        await fake.send("message.system", task("task_started", tid, tool_use_id=call_id,
+                                               description=mission, task_type="local_agent"), sid)
+        await console.event("agent_event")
+
+    def worker(status, mission):
+        return next((w for w in status["data"]["workers"] if w["mission"] == mission), {})
+
+    # The Products worker's launch returns (a top-level tool_result): it closes.
+    await fake.send("message.tool_result", {"tool_use_id": "call-p", "is_error": False,
+                                            "content": "## Report — Products"}, sid)
+    status = await console.event("agent_status",
+                                 where=lambda e: worker(e, "Products").get("status") == "completed")
+    assert worker(status, "Users")["status"] == "running"
+    # A tool_result inside a worker (parent set) closes nothing.
+    await fake.send("message.tool_result", {"tool_use_id": "inner", "is_error": False,
+                                            "content": "x", "parent_tool_use_id": "call-u"}, sid)
+    await console.event("agent_event")
+
+    # The lead's turn ends: the Users worker, still open, is stopped.
+    await fake.send("state", {"state": "idle"}, sid)
+    status = await console.event("agent_status",
+                                 where=lambda e: worker(e, "Users").get("status") == "stopped")
+    assert worker(status, "Products")["status"] == "completed"
+    db.expire_all()
+    rows = {r.mission: r.status for r in db.query(AgentWorker).filter(AgentWorker.session_id == sid)}
+    assert rows == {"Products": "completed", "Users": "stopped"}
+    await fake.close()
+    await console.close()
+
+
 async def test_a_worker_starting_or_ending_relays_the_status(backend, setup):
     admin, assessment, key = setup
     console = Console(backend, admin)

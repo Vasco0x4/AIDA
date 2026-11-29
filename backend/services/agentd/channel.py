@@ -94,10 +94,22 @@ async def on_frame(conn: Connection, env: dict) -> None:
                 live.session_id = stored["session_id"]
             live.live = state not in ("ended", "held_by_terminal")
             await run_in_threadpool(events.apply_state, aid, stored["session_id"], state, detail)
+    data = env.get("data") or {}
     worker_change = None
-    if kind == "message.system" and (env.get("data") or {}).get("subtype") in workers.TASK_SUBTYPES:
+    if kind == "message.system" and data.get("subtype") in workers.TASK_SUBTYPES:
         worker_change = await run_in_threadpool(workers.apply_task_event, aid, stored["session_id"],
-                                                env.get("data") or {})
+                                                data)
+    elif kind == "message.tool_result" and not data.get("parent_tool_use_id"):
+        # A top-level tool_result may be a worker's launch returning: close it
+        # (a foreground worker may send no terminal task_notification).
+        if await run_in_threadpool(workers.close_by_launch, stored["session_id"],
+                                   data.get("tool_use_id"), bool(data.get("is_error"))):
+            worker_change = "ended"
+    elif kind == "state" and data.get("state") in ("idle", "ended", "error", "budget_reached",
+                                                   "interrupted"):
+        # The lead's turn ended: no foreground worker outlives it.
+        if await run_in_threadpool(workers.close_running, stored["session_id"]):
+            worker_change = "ended"
     await events.relay_event(aid, stored)
     # A worker that starts or ends changes the console's Agents list (its cost,
     # its commands); progress is in the event itself.
