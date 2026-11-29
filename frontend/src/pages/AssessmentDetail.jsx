@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, Link, useLocation } from 'react-router-dom';
 import { Target, Server, Shield, ArrowLeft, Eye, TrendingUp, Filter, FolderOpen, RefreshCw, Download, Send, Plus, ChevronDown } from '../components/icons';
 import apiClient from '../services/api';
 import workspaceService from '../services/workspaceService';
@@ -13,6 +13,9 @@ import ContextDocumentsPanel from '../components/assessment/ContextDocumentsPane
 import AttackTimeline from '../components/assessment/AttackTimeline';
 import SendReportModal from '../components/assessment/SendReportModal';
 import LaunchAgentMenu from '../components/assessment/LaunchAgentMenu';
+import AgentStatusPill from '../components/agent/AgentStatusPill';
+import { useAgentStatus } from '../hooks/useAgentStatus';
+import { effectiveAgentState } from '../utils/agentStatus';
 
 import ChangeContainerModal from '../components/workspace/ChangeContainerModal';
 import MethodologyReport from '../components/assessment/MethodologyReport';
@@ -70,6 +73,20 @@ const AssessmentDetail = () => {
 
   // WebSocket connection for real-time updates
   const { subscribe } = useWebSocket(id);
+  const agentStatus = useAgentStatus(id, subscribe);
+  const location = useLocation();
+
+  // Links like #card-12 or #command-history (agent console, search) land
+  // once the data is there.
+  useEffect(() => {
+    if (loading || !location.hash) return undefined;
+    const target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+    if (!target) return undefined;
+    target.scrollIntoView({ block: 'center' });
+    target.classList.add('ring-2', 'ring-primary-400', 'rounded-md');
+    const t = setTimeout(() => target.classList.remove('ring-2', 'ring-primary-400', 'rounded-md'), 2000);
+    return () => clearTimeout(t);
+  }, [loading, location.hash]);
 
   useEffect(() => {
     loadAssessment();
@@ -378,7 +395,16 @@ const AssessmentDetail = () => {
           </Link>
           <div className="h-5 w-px bg-neutral-200 dark:bg-neutral-700" />
           <div>
-            <h1 className="text-lg font-semibold text-gray-900 dark:text-neutral-100">{assessment.name}</h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-lg font-semibold text-gray-900 dark:text-neutral-100">{assessment.name}</h1>
+              {agentStatus.available && agentStatus.status?.session && (
+                <AgentStatusPill
+                  state={effectiveAgentState({ statusAvailable: true, status: agentStatus.status })}
+                  to={`/assessments/${id}/agent`}
+                  prefix="Agent · "
+                />
+              )}
+            </div>
             <div className="flex items-center gap-2 text-sm text-gray-500 dark:text-neutral-400">
               <span>{assessment.client_name || 'No client'}</span>
               {assessment.environment && assessment.environment !== 'non_specifie' && (
@@ -502,7 +528,7 @@ const AssessmentDetail = () => {
             <Send className="w-3.5 h-3.5" />
             <span>Send</span>
           </button>
-          <LaunchAgentMenu assessmentName={assessment.name} />
+          <LaunchAgentMenu assessmentId={id} assessmentName={assessment.name} />
         </div>
       </div>
 
@@ -888,7 +914,7 @@ const AssessmentDetail = () => {
       <MethodologyReport assessmentId={parseInt(id)} />
 
       {/* Command History - Version compacte et navigable */}
-      <div className="bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg">
+      <div id="command-history" className="bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg scroll-mt-20">
         <div className="px-4 py-3 border-b border-neutral-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-900">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-gray-800 dark:text-neutral-100">Command History</h2>

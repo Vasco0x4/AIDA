@@ -1,0 +1,5 @@
+#!/bin/sh
+# Main process of the AIDA agent container: the Agent SDK daemon.
+# -I: the agent can write to ~/.local and set PYTHON* variables for its own
+# commands; the daemon ignores both (its code and venv belong to root).
+exec /opt/aida-agentd/venv/bin/python -I -m aida_agentd "$@"

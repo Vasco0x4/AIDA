@@ -1,0 +1,105 @@
+#!/usr/bin/python3 -I
+"""
+aida-hook: log each Bash command of the agent in AIDA's Command History.
+
+Run by Claude Code through the frozen policy (/etc/claude-code/managed-settings.json)
+after every Bash call, in the web console and in the terminal alike:
+PostToolUse for a command that succeeded, PostToolUseFailure for one that
+failed. It reads the hook's JSON on stdin and sends
+
+    POST $AIDA_BACKEND_URL/api/agentd/command-log
+    {"session_id", "mode": "web" | "terminal", "command", "stdout", "stderr",
+     "interrupted", "success", "tool_use_id", "duration_ms"}
+
+with Authorization: Bearer $AIDA_AGENT_KEY. Each output is cut at 256 KB.
+
+It never blocks the agent: whatever goes wrong, it writes one line on stderr
+and exits 0. `python3 -I` ignores PYTHON* variables and the user's
+site-packages, which the agent can write to.
+"""
+import json
+import os
+import sys
+import urllib.request
+
+MAX_OUTPUT = 256 * 1024
+MAX_STDIN = 8 * 1024 * 1024
+TIMEOUT = 3
+
+
+def clip(value):
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        value = json.dumps(value, ensure_ascii=False, default=str)
+    data = value.encode("utf-8", errors="replace")
+    if len(data) <= MAX_OUTPUT:
+        return value
+    return data[:MAX_OUTPUT].decode("utf-8", errors="ignore") + "\n[truncated by aida-hook]"
+
+
+def build(payload, environ):
+    """The command-log body for one hook call, or None to skip it."""
+    if payload.get("tool_name") != "Bash":
+        return None
+    tool_input = payload.get("tool_input") or {}
+    command = tool_input.get("command")
+    if not isinstance(command, str) or not command:
+        return None
+    failed = payload.get("hook_event_name") == "PostToolUseFailure"
+    response = payload.get("tool_response")
+    stdout, stderr, interrupted = "", "", False
+    if isinstance(response, dict):
+        stdout = response.get("stdout") or ""
+        stderr = response.get("stderr") or ""
+        interrupted = bool(response.get("interrupted"))
+    elif response is not None:
+        stdout = response
+    if failed:
+        # PostToolUseFailure carries the error text instead of tool_response.
+        stderr = stderr or payload.get("error") or ""
+        interrupted = interrupted or bool(payload.get("is_interrupt"))
+    return {
+        "session_id": payload.get("session_id"),
+        "mode": "web" if environ.get("AIDA_SESSION_MODE") == "web" else "terminal",
+        "command": clip(command),
+        "stdout": clip(stdout),
+        "stderr": clip(stderr),
+        "interrupted": interrupted,
+        "success": not failed and not interrupted,
+        "tool_use_id": payload.get("tool_use_id"),
+        "duration_ms": payload.get("duration_ms"),
+        "background": bool(tool_input.get("run_in_background")),
+    }
+
+
+def send(body, environ):
+    backend = (environ.get("AIDA_BACKEND_URL") or "").rstrip("/")
+    key = environ.get("AIDA_AGENT_KEY") or ""
+    if not backend or not key:
+        raise RuntimeError("AIDA_BACKEND_URL or AIDA_AGENT_KEY is not set")
+    request = urllib.request.Request(
+        backend + "/api/agentd/command-log",
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+        method="POST",
+    )
+    # No proxy from the environment: the backend is on the assessment's network.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(request, timeout=TIMEOUT) as response:
+        response.read(1024)
+
+
+def main():
+    try:
+        payload = json.loads(sys.stdin.buffer.read(MAX_STDIN) or b"{}")
+        body = build(payload, os.environ) if isinstance(payload, dict) else None
+        if body is not None:
+            send(body, os.environ)
+    except Exception as exc:  # never block the agent
+        sys.stderr.write("aida-hook: %s: %s\n" % (type(exc).__name__, exc))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

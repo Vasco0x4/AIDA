@@ -8,6 +8,7 @@ on:
       - 'frontend/**'
       - 'pentest/**'
       - 'agent/**'
+      - 'runner/**'
       - 'docker-compose*.yml'
       - '.github/workflows/docker-publish.yml'
   release:
@@ -24,6 +25,7 @@ env:
   FRONTEND_IMAGE: vasco0x4/aida-frontend
   PENTEST_IMAGE: vasco0x4/aida-pentest
   AGENT_IMAGE: vasco0x4/aida-agent
+  RUNNER_IMAGE: vasco0x4/aida-runner
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -37,6 +39,7 @@ jobs:
       frontend: ${{ steps.filter.outputs.frontend }}
       pentest: ${{ steps.filter.outputs.pentest }}
       agent: ${{ steps.filter.outputs.agent }}
+      runner: ${{ steps.filter.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -56,6 +59,9 @@ jobs:
             agent:
               - 'agent/**'
               - 'pentest/**'
+              - '.github/workflows/docker-publish.yml'
+            runner:
+              - 'runner/**'
               - '.github/workflows/docker-publish.yml'
 
   # ---------------------------------------------------------------------------
@@ -177,6 +183,44 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # ---------------------------------------------------------------------------
+  # aida-runner (the only service with the Docker socket; a few KB of Python)
+  # ---------------------------------------------------------------------------
+  runner:
+    runs-on: ubuntu-latest
+    needs: [changes]
+    if: always() && (github.event_name == 'release' || needs.changes.outputs.runner == 'true')
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ${{ env.RUNNER_IMAGE }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./runner
+          file: ./runner/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=runner
+          cache-to: type=gha,mode=max,scope=runner
 
   # ---------------------------------------------------------------------------
   # Agent container (`aida run`): aida-pentest + Claude Code. Built FROM the

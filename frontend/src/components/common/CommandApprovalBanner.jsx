@@ -1,11 +1,14 @@
-import { useNavigate } from 'react-router-dom';
+import { useMatch, useNavigate } from 'react-router-dom';
 import { X, Terminal } from '../icons';
 import { usePendingCommands } from '../../contexts/PendingCommandsContext';
 import { useEffect, useState, useRef, useCallback } from 'react';
 import commandSettingsService from '../../services/commandSettingsService';
+import { timeOf } from '../../utils/agentEvents';
 
 const CommandApprovalToast = () => {
     const navigate = useNavigate();
+    // The agent console shows its own approvals in the thread.
+    const consoleMatch = useMatch('/assessments/:id/agent');
     const { showBanner, dismissBanner, latestCommand, pendingCount, loadPendingCommands } = usePendingCommands();
     const [progressPercent, setProgressPercent] = useState(100);
     const [timeoutSec, setTimeoutSec] = useState(30);
@@ -63,7 +66,8 @@ const CommandApprovalToast = () => {
             return;
         }
 
-        const startTime = new Date(latestCommand.created_at).getTime();
+        // created_at is UTC without a zone: read as local time it was off by the UTC offset.
+        const startTime = timeOf(latestCommand.created_at) ?? Date.now();
         // Use command-specific timeout if available, otherwise use global setting
         const commandTimeout = latestCommand.timeout_seconds || timeoutSec;
         const totalMs = commandTimeout * 1000;
@@ -98,6 +102,7 @@ const CommandApprovalToast = () => {
     };
 
     if (!visible) return null;
+    if (consoleMatch && pendingCount <= 1 && String(latestCommand?.assessment_id) === consoleMatch.params.id) return null;
 
     const timeLeft = Math.max(0, Math.ceil((progressPercent / 100) * timeoutSec));
 

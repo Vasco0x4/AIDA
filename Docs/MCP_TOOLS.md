@@ -38,8 +38,8 @@ Generates `.aida/mcp-config.json` pointing at the backend venv's Python. No netw
 
 Each API key gets its own MCP context on the server (the loaded assessment, the
 backend identity): give each client its own key, so loading an assessment in one
-client never changes another's. Keys created by `aida run` are additionally bound
-to one assessment.
+client never changes another's. The keys of agent containers are additionally
+bound to one assessment.
 
 The endpoint is reachable at two URLs:
 

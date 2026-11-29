@@ -1,3 +1,28 @@
+// Primary: the theme color picked in Settings. ThemeContext sets its shades
+// as "r g b" channels (--color-primary-<shade>-rgb), so that opacity
+// modifiers like bg-primary-100/50 work: with plain var(--…) colors, Tailwind
+// generated nothing for them. The fallbacks are the cyan theme.
+const PRIMARY_FALLBACK = {
+  50: '#ecfeff',
+  100: '#cffafe',
+  200: '#a5f3fc',
+  300: '#67e8f9',
+  400: '#22d3ee',
+  500: '#06b6d4',
+  600: '#0891b2',
+  700: '#0e7490',
+  800: '#155e75',
+  900: '#164e63',
+  950: '#083344',
+};
+const channels = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(' ');
+const primary = Object.fromEntries(
+  Object.entries(PRIMARY_FALLBACK).map(([shade, hex]) => [
+    shade,
+    `rgb(var(--color-primary-${shade}-rgb, ${channels(hex)}) / <alpha-value>)`,
+  ]),
+);
+
 /** @type {import('tailwindcss').Config} */
 export default {
   darkMode: 'class',
@@ -8,20 +33,8 @@ export default {
   theme: {
     extend: {
       colors: {
-        // Primary - Uses CSS variables set by ThemeContext
-        primary: {
-          50: 'var(--color-primary-50, #ecfeff)',
-          100: 'var(--color-primary-100, #cffafe)',
-          200: 'var(--color-primary-200, #a5f3fc)',
-          300: 'var(--color-primary-300, #67e8f9)',
-          400: 'var(--color-primary-400, #22d3ee)',
-          500: 'var(--color-primary-500, #06b6d4)',
-          600: 'var(--color-primary-600, #0891b2)',
-          700: 'var(--color-primary-700, #0e7490)',
-          800: 'var(--color-primary-800, #155e75)',
-          900: 'var(--color-primary-900, #164e63)',
-          950: 'var(--color-primary-950, #083344)',
-        },
+        // Primary - CSS variables set by ThemeContext (see PRIMARY_FALLBACK)
+        primary,
         // Neutrals - Vercel style
         neutral: {
           50: '#fafafa',

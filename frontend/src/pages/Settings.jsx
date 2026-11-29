@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Settings as SettingsIcon,
   Server,
@@ -18,12 +19,14 @@ import {
   FolderOpen,
   Bell,
   Key,
+  Cpu,
 } from '../components/icons';
 import apiClient from '../services/api';
 import workspaceService from '../services/workspaceService';
 import notificationService from '../services/notificationService';
 import { useTheme } from '../contexts/ThemeContext';
 import McpAccessSection from '../components/common/McpAccessSection';
+import AiSettingsSection from '../components/settings/AiSettingsSection';
 import { useSetting } from '../hooks/useSetting';
 
 // Backend root for the API docs links, derived from the configured API base so
@@ -35,7 +38,12 @@ const DOCS_BASE_URL = /^https?:\/\//.test(_apiBase)
 
 const Settings = () => {
   const { theme, toggleTheme, isDark, primaryColor, setPrimaryColor, colorThemes } = useTheme();
-  const [activeTab, setActiveTab] = useState('general');
+  // ?tab=ai opens a tab directly (links from the agent console).
+  const [searchParams] = useSearchParams();
+  const [activeTab, setActiveTab] = useState(() => {
+    const tab = searchParams.get('tab');
+    return ['general', 'ai', 'tools', 'notifications', 'mcp', 'about'].includes(tab) ? tab : 'general';
+  });
   const [systemStatus, setSystemStatus] = useState({
     backend: { status: 'checking', latency: 0, version: '' },
     database: { status: 'checking', connected: false, version: '' },
@@ -506,6 +514,7 @@ const Settings = () => {
 
   const tabs = [
     { id: 'general', label: 'General', icon: SettingsIcon },
+    { id: 'ai', label: 'AI', icon: Cpu },
     { id: 'tools', label: 'Tools', icon: Terminal },
     { id: 'notifications', label: 'Notifications', icon: Bell },
     { id: 'mcp', label: 'MCP Access', icon: Key },
@@ -1390,6 +1399,9 @@ const Settings = () => {
             </div>
           </div>
         )}
+
+        {/* TAB: AI */}
+        {activeTab === 'ai' && <AiSettingsSection />}
 
         {/* TAB: MCP ACCESS */}
         {activeTab === 'mcp' && <McpAccessSection />}

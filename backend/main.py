@@ -15,10 +15,18 @@ from auth import get_current_user, require_admin, verify_mcp_api_key
 from config import settings
 from database import SessionLocal, init_db
 from api import assessments, cards, recon, sections, containers, folders, global_commands, search, system, credentials, websocket, workspace, pending_commands, context_documents, source_code, auth, reports, timeline, notifications, templates, users, api_keys, asvs_requirements
+from api import llm as llm_settings
+from api import agentd as agentd_api
+from api import agent_session
+from api import agent_container
 from api import commands
 from api.commands import global_router as commands_global_router
 from api.auth import announce_setup_code
 from mcp_http_app import handle_mcp_request, mcp_lifespan
+from llm_gateway import LLMGatewayRouter
+from services.llm.http import close_upstream_client
+from services.agentd.approvals import approvals as agent_approvals
+from services.agentd.hub import hub as agentd_hub
 from models.api_key import ApiKey
 from utils.logger import setup_logging, get_logger
 from middleware.logging_middleware import LoggingMiddleware
@@ -48,6 +56,11 @@ async def lifespan(app: FastAPI):
             announce_setup_code(db)
     except Exception as exc:  # never block startup on this
         logger.warning("Could not check whether setup is needed", error=str(exc))
+    try:
+        # Agent commands still waiting for a person get their timeout back.
+        await agent_approvals.rearm()
+    except Exception as exc:
+        logger.warning("Could not re-arm the agent approval timeouts", error=str(exc))
     logger.info(
         "Application started",
         project=settings.PROJECT_NAME,
@@ -64,6 +77,9 @@ async def lifespan(app: FastAPI):
     # unconditionally is cheap and keeps the wiring simple.
     async with mcp_lifespan():
         yield
+    await agent_approvals.shutdown()
+    await agentd_hub.close_all()
+    await close_upstream_client()
 
 
 # Disable the interactive API docs (Swagger UI, ReDoc and the OpenAPI schema)
@@ -102,6 +118,11 @@ app.add_middleware(
     max_age=3600,  # Cache preflight requests for 1 hour
 )
 
+# LLM gateway (/llm/*) for agent containers. Added last, so it runs first:
+# its long-lived streams bypass the request logger, CORS and the rate limiter
+# above. Container tokens are checked inside; see llm_gateway.py.
+app.add_middleware(LLMGatewayRouter)
+
 # Routers requiring an authenticated user. Applied at include time so any new
 # router added here is protected by default — impossible to forget.
 protected = [Depends(get_current_user)]
@@ -109,6 +130,8 @@ protected = [Depends(get_current_user)]
 # Public routers (auth itself, websocket — token validated inside the handler).
 app.include_router(auth.router, prefix=settings.API_V1_PREFIX)
 app.include_router(websocket.router, prefix=settings.API_V1_PREFIX)
+# aida-agentd (agent containers): agent key and private address checked inside.
+app.include_router(agentd_api.router, prefix=settings.API_V1_PREFIX)
 
 # Protected routers
 app.include_router(assessments.router, prefix=settings.API_V1_PREFIX, dependencies=protected)
@@ -136,10 +159,29 @@ app.include_router(timeline.router, prefix=settings.API_V1_PREFIX, dependencies=
 app.include_router(notifications.router, prefix=settings.API_V1_PREFIX, dependencies=protected)
 app.include_router(templates.router, prefix=settings.API_V1_PREFIX, dependencies=protected)
 app.include_router(api_keys.router, prefix=settings.API_V1_PREFIX, dependencies=protected)
+app.include_router(agent_session.prompt_router, prefix=settings.API_V1_PREFIX, dependencies=protected)
 
-# Admin-only router
+# Admin-only routers
 app.include_router(
     users.router,
+    prefix=settings.API_V1_PREFIX,
+    dependencies=[Depends(require_admin)],
+)
+# Settings › AI: provider keys (write-only), budgets, gateway tokens, usage.
+app.include_router(
+    llm_settings.router,
+    prefix=settings.API_V1_PREFIX,
+    dependencies=[Depends(require_admin)],
+)
+# Agent console: sessions of the agent containers (they spend LLM budget).
+app.include_router(
+    agent_session.router,
+    prefix=settings.API_V1_PREFIX,
+    dependencies=[Depends(require_admin)],
+)
+# Agent containers of the web console, made by aida-runner.
+app.include_router(
+    agent_container.router,
     prefix=settings.API_V1_PREFIX,
     dependencies=[Depends(require_admin)],
 )

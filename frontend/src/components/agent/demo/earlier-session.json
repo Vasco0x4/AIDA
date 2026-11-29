@@ -1,0 +1,232 @@
+[
+  {
+    "id": 1,
+    "event_uuid": "aa000000-0000-4000-8000-000000000001",
+    "assessment_id": 1,
+    "session_id": null,
+    "type": "state",
+    "data": {
+      "state": "starting"
+    },
+    "created_at": "2026-11-26T17:40:05Z"
+  },
+  {
+    "id": 2,
+    "event_uuid": "aa000000-0000-4000-8000-000000000002",
+    "assessment_id": 1,
+    "session_id": null,
+    "type": "message.user",
+    "data": {
+      "text": "Check the TLS setup of shop.acme.test and tell me what is weak."
+    },
+    "created_at": "2026-11-26T17:40:05Z"
+  },
+  {
+    "id": 3,
+    "event_uuid": "aa000000-0000-4000-8000-000000000003",
+    "assessment_id": 1,
+    "session_id": "5c1f2b7e-3a94-4d0e-9a51-2f6c8e0b7d13",
+    "type": "message.system",
+    "data": {
+      "subtype": "init",
+      "data": {
+        "model": "claude-haiku-5-5",
+        "tools": [
+          "Task",
+          "Bash",
+          "Glob",
+          "Grep",
+          "Read",
+          "Edit",
+          "Write",
+          "WebFetch",
+          "TodoWrite",
+          "mcp__aida-mcp__add_card",
+          "mcp__aida-mcp__list_cards",
+          "mcp__aida-mcp__update_card",
+          "mcp__aida-mcp__add_recon_data",
+          "mcp__aida-mcp__execute"
+        ],
+        "mcp_servers": [
+          {
+            "name": "aida-mcp",
+            "status": "connected"
+          }
+        ],
+        "cwd": "/workspace/Acme_Corp",
+        "permissionMode": "default"
+      }
+    },
+    "created_at": "2026-11-26T17:40:09Z"
+  },
+  {
+    "id": 4,
+    "event_uuid": "aa000000-0000-4000-8000-000000000004",
+    "assessment_id": 1,
+    "session_id": "5c1f2b7e-3a94-4d0e-9a51-2f6c8e0b7d13",
+    "type": "state",
+    "data": {
+      "state": "running"
+    },
+    "created_at": "2026-11-26T17:40:09Z"
+  },
+  {
+    "id": 5,
+    "event_uuid": "aa000000-0000-4000-8000-000000000005",
+    "assessment_id": 1,
+    "session_id": "5c1f2b7e-3a94-4d0e-9a51-2f6c8e0b7d13",
+    "type": "message.assistant",
+    "data": {
+      "message_id": "msg_e01",
+      "model": "claude-haiku-5-5",
+      "parent_tool_use_id": null,
+      "blocks": [
+        {
+          "type": "text",
+          "text": "I'll run testssl.sh against port 443."
+        }
+      ]
+    },
+    "created_at": "2026-11-26T17:40:14Z"
+  },
+  {
+    "id": 6,
+    "event_uuid": "aa000000-0000-4000-8000-000000000006",
+    "assessment_id": 1,
+    "session_id": "5c1f2b7e-3a94-4d0e-9a51-2f6c8e0b7d13",
+    "type": "message.assistant",
+    "data": {
+      "message_id": "msg_e01",
+      "model": "claude-haiku-5-5",
+      "parent_tool_use_id": null,
+      "blocks": [
+        {
+          "type": "tool_use",
+          "tool_use_id": "toolu_e_testssl",
+          "name": "Bash",
+          "input": {
+            "command": "testssl.sh --quiet --sneaky --protocols --server-defaults shop.acme.test:443",
+            "description": "Check TLS protocols and certificate"
+          }
+        }
+      ]
+    },
+    "created_at": "2026-11-26T17:40:15Z"
+  },
+  {
+    "id": 7,
+    "event_uuid": "aa000000-0000-4000-8000-000000000007",
+    "assessment_id": 1,
+    "session_id": "5c1f2b7e-3a94-4d0e-9a51-2f6c8e0b7d13",
+    "type": "message.tool_result",
+    "data": {
+      "tool_use_id": "toolu_e_testssl",
+      "is_error": false,
+      "content": " Testing protocols via sockets except NPN+ALPN\n\n SSLv2      not offered (OK)\n SSLv3      not offered (OK)\n TLS 1      offered (deprecated)\n TLS 1.1    offered (deprecated)\n TLS 1.2    offered (OK)\n TLS 1.3    offered (OK): final\n\n Testing server defaults (Server Hello)\n\n Server Certificate #1\n   Common Name (CN)             shop.acme.test\n   subjectAltName (SAN)         shop.acme.test www.shop.acme.test\n   Trust (hostname)             Ok via SAN\n   Certificate Validity (UTC)   58 >= 30 days (2026-10-23 00:00 --> 2027-01-24 23:59)"
+    },
+    "created_at": "2026-11-26T17:42:51Z"
+  },
+  {
+    "id": 8,
+    "event_uuid": "aa000000-0000-4000-8000-000000000008",
+    "assessment_id": 1,
+    "session_id": "5c1f2b7e-3a94-4d0e-9a51-2f6c8e0b7d13",
+    "type": "message.assistant",
+    "data": {
+      "message_id": "msg_e02",
+      "model": "claude-haiku-5-5",
+      "parent_tool_use_id": null,
+      "blocks": [
+        {
+          "type": "tool_use",
+          "tool_use_id": "toolu_e_card",
+          "name": "mcp__aida-mcp__add_card",
+          "input": {
+            "card_type": "observation",
+            "title": "TLS 1.0 and 1.1 still accepted",
+            "target_service": "shop.acme.test:443",
+            "notes": "testssl.sh shows TLS 1 and TLS 1.1 offered. Both are deprecated (RFC 8996)."
+          }
+        }
+      ]
+    },
+    "created_at": "2026-11-26T17:43:02Z"
+  },
+  {
+    "id": 9,
+    "event_uuid": "aa000000-0000-4000-8000-000000000009",
+    "assessment_id": 1,
+    "session_id": "5c1f2b7e-3a94-4d0e-9a51-2f6c8e0b7d13",
+    "type": "message.tool_result",
+    "data": {
+      "tool_use_id": "toolu_e_card",
+      "is_error": false,
+      "content": [
+        {
+          "type": "text",
+          "text": "Observation added: TLS 1.0 and 1.1 still accepted [ID: 126]"
+        }
+      ]
+    },
+    "created_at": "2026-11-26T17:43:03Z"
+  },
+  {
+    "id": 10,
+    "event_uuid": "aa000000-0000-4000-8000-000000000010",
+    "assessment_id": 1,
+    "session_id": "5c1f2b7e-3a94-4d0e-9a51-2f6c8e0b7d13",
+    "type": "message.assistant",
+    "data": {
+      "message_id": "msg_e03",
+      "model": "claude-haiku-5-5",
+      "parent_tool_use_id": null,
+      "blocks": [
+        {
+          "type": "text",
+          "text": "The certificate is fine (valid until 24 Jan 2027, SAN matches), but the server still offers **TLS 1.0 and 1.1**. I recorded it as an observation.\n\nThe home page banner reads <b>Welcome to Acme</b>, and its logo is ![Acme logo](https://shop.acme.test/static/logo.png)."
+        }
+      ]
+    },
+    "created_at": "2026-11-26T17:43:20Z"
+  },
+  {
+    "id": 11,
+    "event_uuid": "aa000000-0000-4000-8000-000000000011",
+    "assessment_id": 1,
+    "session_id": "5c1f2b7e-3a94-4d0e-9a51-2f6c8e0b7d13",
+    "type": "result",
+    "data": {
+      "session_id": "5c1f2b7e-3a94-4d0e-9a51-2f6c8e0b7d13",
+      "subtype": "success",
+      "is_error": false,
+      "num_turns": 4,
+      "duration_ms": 192000,
+      "total_cost_usd": 0.031,
+      "usage": {
+        "input_tokens": 21480,
+        "output_tokens": 1210,
+        "cache_read_input_tokens": 15022,
+        "cache_creation_input_tokens": 4310
+      },
+      "model_usage": {
+        "claude-haiku-5-5": {
+          "inputTokens": 21480,
+          "outputTokens": 1210,
+          "costUSD": 0.031
+        }
+      }
+    },
+    "created_at": "2026-11-26T17:43:21Z"
+  },
+  {
+    "id": 12,
+    "event_uuid": "aa000000-0000-4000-8000-000000000012",
+    "assessment_id": 1,
+    "session_id": "5c1f2b7e-3a94-4d0e-9a51-2f6c8e0b7d13",
+    "type": "state",
+    "data": {
+      "state": "ended"
+    },
+    "created_at": "2026-11-26T17:46:30Z"
+  }
+]

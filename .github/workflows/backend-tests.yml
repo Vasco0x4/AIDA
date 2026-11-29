@@ -1,18 +1,27 @@
 name: Backend tests
 
 # pytest: MCP auth rules for API keys, per-key MCP client contexts (agents
-# on different assessments side by side), and the host helper's /launch.
+# on different assessments side by side), the LLM gateway against a fake
+# provider (no network), the aida-agentd channel and approvals with a fake
+# aida-agentd, the agent container routes and aida-runner against a fake
+# Docker Engine, the host helper's /launch, and aida-agentd itself.
 
 on:
   pull_request:
     paths:
       - 'backend/**'
+      - 'agent/agentd/**'
+      - 'agent/aida-hook'
+      - 'runner/**'
       - 'tools/**'
       - '.github/workflows/backend-tests.yml'
   push:
     branches: [main]
     paths:
       - 'backend/**'
+      - 'agent/agentd/**'
+      - 'agent/aida-hook'
+      - 'runner/**'
       - 'tools/**'
       - '.github/workflows/backend-tests.yml'
   workflow_dispatch:
@@ -56,5 +65,28 @@ jobs:
         working-directory: backend
         run: python -m pytest -v
 
+      - name: aida-runner tests
+        run: python -m pytest -v runner/tests
+
       - name: Host helper tests
         run: python -m pytest -v tools/tests
+
+  agentd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          # Same as the agent image (Ubuntu 22.04)
+          python-version: '3.10'
+          cache: pip
+          cache-dependency-path: agent/agentd/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r agent/agentd/requirements.txt pytest==9.2.0 pytest-asyncio==1.5.0
+
+      - name: aida-agentd tests
+        working-directory: agent/agentd
+        run: python -m pytest -v
