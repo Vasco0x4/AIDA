@@ -427,7 +427,7 @@ async def resolve_workspace_path(
             container_running = _os.path.exists(settings.HOST_AGENT_SOCKET)
         else:
             container_status_result = await workspace_service._run_command([
-                "docker", "inspect", container_name, "--format", "{{.State.Status}}"
+                "docker", "container", "inspect", container_name, "--format", "{{.State.Status}}"
             ])
             container_running = (
                 container_status_result["returncode"] == 0 and

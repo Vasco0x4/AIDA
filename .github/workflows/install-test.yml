@@ -76,6 +76,23 @@ jobs:
       - name: aida doctor is happy
         run: ./aida doctor
 
+      - name: Postgres has no network, and a generated password
+        run: |
+          [[ "$(docker inspect -f '{{.HostConfig.NetworkMode}}' aida_postgres)" == none ]]
+          ! grep -qE '^POSTGRES_PASSWORD=(aida)?$' backend/.env
+
+      # Installs made before v1.2 have the published default: the next start
+      # replaces it, on the database too, without losing data.
+      - name: An old default database password is replaced
+        env:
+          AIDA_BUILD: "1"
+        run: |
+          sed -i 's/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=aida/' backend/.env
+          echo "ALTER ROLE aida WITH PASSWORD 'aida';" | docker exec -i aida_postgres psql -X -q -U aida -d postgres
+          ./aida start
+          ! grep -q '^POSTGRES_PASSWORD=aida$' backend/.env
+          curl -fsS http://127.0.0.1:8000/api/auth/setup-status | grep -q '"setup_required":false'
+
       - name: aida stop
         run: ./aida stop
 

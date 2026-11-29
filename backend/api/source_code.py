@@ -5,13 +5,12 @@ Stores source code in /source/ within the assessment workspace.
 Architecture:
 - ALL operations on the workspace run via `docker exec` into the Exegol container
   because the backend container has no access to ~/.exegol/workspaces/ (not mounted).
-- Only ZIP upload uses a host tmpfile, then copies it into the container with docker cp.
-- The backend talks to Docker via the docker-proxy (DOCKER_HOST), not the workspace volume.
+- A ZIP upload is written into the container through `docker exec -i` (stdin):
+  the backend's Docker API (aida-runner's proxy, DOCKER_HOST) has no `docker cp`.
 """
 import asyncio
 import os
 import re
-import tempfile
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status
@@ -22,6 +21,7 @@ from database import get_db
 from models import Assessment
 from models.platform_settings import PlatformSettings
 from config import settings
+from utils.container_files import write_file_in_container
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -98,18 +98,6 @@ async def _docker_exec(container: str, cmd: list, timeout: int = 60) -> tuple:
         await proc.communicate()
         raise
     return proc.returncode, stdout.decode(errors="replace"), stderr.decode(errors="replace")
-
-
-async def _docker_cp_to_container(container: str, host_src: str, container_dst: str) -> None:
-    """Copy a file from host into the container via docker cp."""
-    proc = await asyncio.create_subprocess_exec(
-        "docker", "cp", host_src, f"{container}:{container_dst}",
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
-    if proc.returncode != 0:
-        raise RuntimeError(f"docker cp failed: {stderr.decode(errors='replace').strip()}")
 
 
 # ─── Endpoints ────────────────────────────────────────────────────────────────
@@ -248,7 +236,7 @@ async def upload_source_zip(
 ):
     """
     Upload a ZIP file and extract it into /workspace/{assessment}/source/{name}.
-    Uses docker cp to transfer the file, then unzip inside the container.
+    The file goes into the container through docker exec's stdin, then unzip.
     """
     logger.info("Uploading source ZIP", assessment_id=assessment_id, filename=file.filename)
 
@@ -275,18 +263,12 @@ async def upload_source_zip(
     if rc == 0:
         raise HTTPException(status_code=409, detail=f"'{dir_name}' already exists in /source. Delete it first.")
 
-    # Write ZIP to a temp file on the host, then docker cp into container
-    tmp_path = None
     try:
-        with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
-            tmp.write(content)
-            tmp_path = tmp.name
-
         # Ensure /source dir exists
         await _docker_exec(container, ["mkdir", "-p", container_source_dir], timeout=10)
 
-        # Copy ZIP into container
-        await _docker_cp_to_container(container, tmp_path, container_zip)
+        # Write the ZIP into the container
+        await write_file_in_container(container, content, container_zip)
 
         # Extract inside container — check for unzip first, fallback to python
         rc_uz, _, _ = await _docker_exec(container, ["which", "unzip"], timeout=5)
@@ -326,9 +308,6 @@ async def upload_source_zip(
     except Exception as e:
         logger.error("ZIP upload failed", assessment_id=assessment_id, error=str(e))
         raise HTTPException(status_code=500, detail=str(e))
-    finally:
-        if tmp_path and os.path.exists(tmp_path):
-            os.unlink(tmp_path)
 
 
 @router.get("/{assessment_id}/source/list")

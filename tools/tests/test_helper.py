@@ -1,7 +1,8 @@
 """
 tools/helper.py POST /launch: what the UI's "Launch agent" button can make
-the host run. The terminal is never opened: the launcher is replaced by a
-recorder.
+the host run, and who may ask (the Origin of the UI and the helper's token:
+containers reach the helper through host.docker.internal). The terminal is
+never opened: the launcher is replaced by a recorder.
 """
 import http.server
 import json
@@ -18,6 +19,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import helper  # noqa: E402
 
 ORIGIN = "https://localhost:31337"
+TOKEN = "t0ken" * 10
+
+
+@pytest.fixture(autouse=True)
+def helper_token(monkeypatch):
+    monkeypatch.setattr(helper, "TOKEN", TOKEN)
 
 
 @pytest.fixture
@@ -53,11 +60,13 @@ def url():
     server.shutdown()
 
 
-def post(url, body, origin=ORIGIN):
+def post(url, body, origin=ORIGIN, token=TOKEN, path="/launch"):
     headers = {"Content-Type": "application/json"}
     if origin:
         headers["Origin"] = origin
-    req = urllib.request.Request(f"{url}/launch", data=json.dumps(body).encode(), headers=headers)
+    if token is not None:
+        headers["X-AIDA-Helper-Token"] = token
+    req = urllib.request.Request(f"{url}{path}", data=json.dumps(body).encode(), headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=5) as r:
             return r.status, json.loads(r.read())
@@ -111,3 +120,40 @@ def test_status_is_readable_by_the_ui_only(url):
 def test_other_origins_are_refused(url, launched, origin):
     assert post(url, {"assessment_name": "target", "mode": "agent"}, origin=origin)[0] == 403
     assert launched == []
+
+
+@pytest.mark.parametrize("token", [None, "", "wrong", TOKEN[:-1], TOKEN + "x"])
+@pytest.mark.parametrize("path", ["/launch", "/open"])
+def test_the_token_is_required(url, launched, token, path):
+    """A container can send the UI's Origin: it doesn't have the token."""
+    status, body = post(url, {"assessment_name": "target", "mode": "agent", "path": str(helper.AIDA_ROOT)},
+                        token=token, path=path)
+    assert status == 403 and "token" in body["error"]
+    assert launched == []
+
+
+def test_without_a_configured_token_nothing_runs(url, launched, monkeypatch):
+    monkeypatch.setattr(helper, "TOKEN", "")
+    status, body = post(url, {"assessment_name": "target", "mode": "agent"}, token="")
+    assert status == 503 and "aida start" in body["error"]
+    assert launched == []
+
+
+def test_preflight_allows_the_token_header(url):
+    req = urllib.request.Request(f"{url}/launch", method="OPTIONS", headers={
+        "Origin": ORIGIN, "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "content-type,x-aida-helper-token"})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        assert "X-AIDA-Helper-Token" in r.headers.get("Access-Control-Allow-Headers")
+
+
+def test_the_token_is_read_from_backend_env(tmp_path, monkeypatch):
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend" / ".env").write_text("A=1\nAIDA_HELPER_TOKEN=" + "k" * 64 + "\n")
+    monkeypatch.setattr(helper, "AIDA_ROOT", tmp_path)
+    monkeypatch.delenv("AIDA_HELPER_TOKEN", raising=False)
+    assert helper.load_token() == "k" * 64
+    (tmp_path / "backend" / ".env").write_text("AIDA_HELPER_TOKEN=short\n")
+    assert helper.load_token() == ""
+    monkeypatch.setenv("AIDA_HELPER_TOKEN", "e" * 40)
+    assert helper.load_token() == "e" * 40

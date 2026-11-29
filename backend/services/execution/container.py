@@ -121,7 +121,7 @@ class ContainerExecutionBackend(ExecutionBackend):
             return self._health_cache
 
         inspect = await self._run_process(
-            ["docker", "inspect", self.container_name, "--format", "{{.State.Status}}"],
+            ["docker", "container", "inspect", self.container_name, "--format", "{{.State.Status}}"],
             timeout=15.0,
         )
         if not inspect["success"]:

@@ -180,7 +180,7 @@ Built-in `aida-pentest` container (~2 GB, starts automatically). Plug in [Exegol
 - **`aida-pentest` container** — lightweight built-in environment, no Exegol required
 - **`python_exec` + `http_request`** — advanced execution tools
 - **Cross-assessment findings view** — aggregate and filter findings across all engagements
-- **Security hardening** — Docker socket proxy, path traversal prevention, localhost-only DB
+- **Security hardening** — allowlisted Docker API (exec in the pentest containers, no container creation), path traversal prevention, database without a network port and with a random password
 
 > !! Run locally or on your LAN. Do not expose the dashboard to the public. !!
 
