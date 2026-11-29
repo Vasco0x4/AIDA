@@ -14,7 +14,9 @@ mcp==1.28.1
 structlog==25.5.0
 python-json-logger==4.0.0
 cvss==3.6
-python-jose[cryptography]==3.5.0
+# Session and API tokens (HS256 JWTs, auth.py). Replaces python-jose, which
+# has no fix for GHSA-3qf3-8w2g-rqmx; tokens it issued stay valid.
+PyJWT==2.15.1
 # Fernet encryption of LLM provider keys (services/llm/crypto.py).
 cryptography==50.0.2
 passlib[bcrypt]==1.7.4
