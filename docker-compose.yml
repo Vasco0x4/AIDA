@@ -67,7 +67,9 @@ services:
     env_file:
       - backend/.env
     environment:
-      POSTGRES_HOST: postgres
+      # The database's Unix socket (postgres_socket below): Postgres has no
+      # TCP port.
+      POSTGRES_HOST: /var/run/postgresql
       ENVIRONMENT: ${ENVIRONMENT:-production}
       # The docker CLI (legacy commands in aida-pentest / Exegol, uploads...)
       # reaches aida-runner's allowlisted Docker API, never the daemon: list,
@@ -87,6 +89,7 @@ services:
     volumes:
       - ./backend/logs:/app/logs:z
       - runner_socket:/run/aida-runner
+      - postgres_socket:/var/run/postgresql
     networks:
       - aida-network
     depends_on:
@@ -105,19 +108,20 @@ services:
     image: postgres:16-alpine
     container_name: aida_postgres
     restart: unless-stopped
+    # POSTGRES_PASSWORD comes from backend/.env: start.sh generates a random
+    # one, and sets it on existing databases (they had the old default).
     env_file:
       - backend/.env
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-aida}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aida}
       POSTGRES_DB: ${POSTGRES_DB:-aida_assessments}
-    # No host port: only the backend talks to the database, over the internal
-    # network. (It used to be published on 5432 and clashed with local
-    # Postgres installs.)
+    # No network and no TCP listener: the backend connects through the Unix
+    # socket in postgres_socket, the only other service that mounts it.
+    command: ["postgres", "-c", "listen_addresses="]
+    network_mode: none
     volumes:
       - postgres_data:/var/lib/postgresql/data
-    networks:
-      - aida-network
+      - postgres_socket:/var/run/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aida} -d ${POSTGRES_DB:-aida_assessments}"]
       interval: 5s
@@ -205,3 +209,6 @@ volumes:
   # only).
   runner_socket:
     name: aida_runner_socket
+  # Postgres' socket (postgres and backend only).
+  postgres_socket:
+    name: aida_postgres_socket

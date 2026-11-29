@@ -198,6 +198,13 @@ cmd_doctor() {
         esac
     done
 
+    # The old published default means start.sh hasn't run since v1.2.
+    case "$(env_value POSTGRES_PASSWORD "$AIDA_ROOT/backend/.env")" in
+        ""|aida|aida_secure_password_change_me)
+            ko "The database password is still the old default" "Run: aida start (it sets a random one)" ;;
+        *)  ok "Database password generated (backend/.env)" ;;
+    esac
+
     # Endpoints
     if curl -fsS --max-time 5 "$AIDA_BACKEND_URL/health" >/dev/null 2>&1; then
         ok "Backend API answers on 127.0.0.1:8000"
