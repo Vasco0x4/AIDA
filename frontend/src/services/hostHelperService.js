@@ -97,9 +97,9 @@ export const shellQuote = (value) => {
  *   agent — Claude Code inside the assessment's own container (`aida run`)
  *   cli   — an AI CLI installed on this machine (`aida --assessment`)
  */
-export const launchCommand = (assessmentName, mode = 'agent') => (
+export const launchCommand = (assessmentName, mode = 'agent', sessionId = null) => (
     mode === 'agent'
-        ? `aida run ${shellQuote(assessmentName)}`
+        ? `aida run ${shellQuote(assessmentName)}${sessionId ? ` --session ${sessionId}` : ''}`
         : `aida --assessment ${shellQuote(assessmentName)}`
 );
 
@@ -111,12 +111,11 @@ export const launchCommand = (assessmentName, mode = 'agent') => (
  * @param {'agent'|'cli'} [mode='cli']
  * @returns {Promise<{success: boolean, error?: string}>}
  */
-export const launchAidaOnHost = async (assessmentName, mode = 'cli') => {
-    const response = await postToHelper(
-        '/launch',
-        { assessment_name: assessmentName, mode },
-        5000,
-    );
+export const launchAidaOnHost = async (assessmentName, mode = 'cli', sessionId = null) => {
+    // sessionId (agent mode): that session of the web console (`aida run --session`).
+    const body = { assessment_name: assessmentName, mode };
+    if (sessionId && mode === 'agent') body.session_id = sessionId;
+    const response = await postToHelper('/launch', body, 5000);
     return response.data;
 };
 

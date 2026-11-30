@@ -10,9 +10,10 @@ import {
  * Opening a terminal on the host through the AIDA helper (tools/helper.py,
  * started by `aida start`): `aida run "<assessment>"` (agent) or
  * `aida --assessment "<assessment>"` (an AI CLI of this machine).
- * `active`: check the helper now (when the menu opens).
+ * `active`: check the helper now (when the menu opens). `sessionId`: the web
+ * console's session the terminal takes (`aida run --session`), else the latest.
  */
-export function useHostLaunch(assessmentName, active) {
+export function useHostLaunch(assessmentName, active, sessionId = null) {
   // null while checking, then whether the host helper answered.
   const [helperUp, setHelperUp] = useState(null);
   const [launching, setLaunching] = useState(null); // 'agent' | 'cli' | null
@@ -34,7 +35,7 @@ export function useHostLaunch(assessmentName, active) {
     setLaunching(mode);
     setResult(null);
     try {
-      const data = await launchAidaOnHost(assessmentName, mode);
+      const data = await launchAidaOnHost(assessmentName, mode, mode === 'agent' ? sessionId : null);
       setResult(data.success
         ? { type: 'success', mode }
         : { type: 'error', mode, text: data.error || 'Could not open a terminal.' });
@@ -51,7 +52,7 @@ export function useHostLaunch(assessmentName, active) {
     } finally {
       setLaunching(null);
     }
-  }, [assessmentName]);
+  }, [assessmentName, sessionId]);
 
   const launchable = canLaunchOnHost(assessmentName);
   return {
@@ -62,7 +63,7 @@ export function useHostLaunch(assessmentName, active) {
     resetResult: () => setResult(null),
     launchable,
     canOpenTerminal: helperUp === true && launchable,
-    agentCommand: launchCommand(assessmentName, 'agent'),
+    agentCommand: launchCommand(assessmentName, 'agent', sessionId),
     cliCommand: launchCommand(assessmentName, 'cli'),
   };
 }

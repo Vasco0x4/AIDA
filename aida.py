@@ -1506,6 +1506,9 @@ def agent_cli():
 @click.option("--preprompt", type=click.Path(), default=None, help="Custom preprompt file")
 @click.option("--new", "new_session", is_flag=True,
               help="Start a new Claude session instead of taking the current one")
+@click.option("--session", "session_opt", default=None, metavar="ID",
+              help="Take this session of the web console (its id, or the start of it) "
+                   "instead of the latest one; the others keep running")
 @click.option("--recreate", is_flag=True,
               help="Recreate the container (workspace and Claude conversations kept, tools installed in it are lost)")
 @click.option("--continue", "resume", is_flag=True, hidden=True,
@@ -1514,14 +1517,17 @@ def agent_cli():
               help="Download the latest aida-agent image first (then --recreate switches to it)")
 @click.option("--rebuild", is_flag=True,
               help="Build the aida-agent image from agent/Dockerfile instead of downloading it")
-def agent_run(assessment, prompt, yes, model, permission_mode, preprompt, new_session, recreate,
-              resume, pull, rebuild):
+def agent_run(assessment, prompt, yes, model, permission_mode, preprompt, new_session, session_opt,
+              recreate, resume, pull, rebuild):
     """Start (or re-attach to) Claude Code inside ASSESSMENT's own container.
 
     The session is the one of the web console's agent: the terminal takes it,
     and gives it back when you quit Claude (Ctrl-b d detaches and keeps it).
     """
     _check_agent_prerequisites()
+    if new_session and session_opt:
+        console.print("[red]✗ --new and --session don't go together.[/red]\n")
+        sys.exit(2)
     backend_url = os.getenv("BACKEND_API_URL", DEFAULT_BACKEND)
     token = authenticate(backend_url)
     if rebuild:
@@ -1567,11 +1573,17 @@ def agent_run(assessment, prompt, yes, model, permission_mode, preprompt, new_se
         _docker("exec", "-u", AGENT_USER, container, "tmux", "kill-session", "-t", AGENT_TMUX_SESSION)
         running = False
 
+    chosen = _pick_session(session_opt, backend_url, token, base, assessment_name) \
+        if session_opt else None
+    # What the terminal gives back when Claude's tmux session ends: the session
+    # it took, or (re-attaching) whatever it holds.
+    release_path = f"{base}/session/terminal"
     if not running:
-        # 3. One interface at a time drives the session.
+        # 3. One interface at a time drives a session.
         new = new_session
         try:
-            status = _agent_api("GET", backend_url, token, f"{base}/session")
+            status = _agent_api("GET", backend_url, token,
+                                f"{base}/sessions/{chosen}" if chosen else f"{base}/session")
         except AgentApiError as exc:
             _agent_api_failure(exc, assessment_name)
         state = (status.get("session") or {}).get("state")
@@ -1587,11 +1599,16 @@ def agent_run(assessment, prompt, yes, model, permission_mode, preprompt, new_se
 
         # 4. Take the session: the web lets go, the terminal gets a gateway token.
         try:
-            held = _agent_api("POST", backend_url, token, f"{base}/session/terminal",
-                              body={"new": new}, timeout=60.0)
+            if chosen and not new:
+                held = _agent_api("POST", backend_url, token, f"{base}/sessions/{chosen}/terminal",
+                                  timeout=60.0)
+            else:
+                held = _agent_api("POST", backend_url, token, f"{base}/session/terminal",
+                                  body={"new": new}, timeout=60.0)
         except AgentApiError as exc:
             _agent_api_failure(exc, assessment_name)
         session_id = held["session_id"]
+        release_path = f"{base}/sessions/{session_id}/terminal"
         system_prompt = (fetch_agent_system_prompt(preprompt, assessment_id, backend_url, token)
                          if preprompt else held["system_prompt"])
         _write_agent_file(container, f"{AGENT_HOME}/system-prompt.md", system_prompt)
@@ -1638,11 +1655,29 @@ def agent_run(assessment, prompt, yes, model, permission_mode, preprompt, new_se
                       "stops it.[/dim]\n")
         return
     try:
-        _agent_api("DELETE", backend_url, token, f"{base}/session/terminal", timeout=60.0)
+        _agent_api("DELETE", backend_url, token, release_path, timeout=60.0)
         console.print("\n[green]✓[/green] Session handed back to the web console\n")
     except AgentApiError as exc:
         console.print(f"\n[yellow]⚠ Could not hand the session back to the web console: {exc.message}. "
                       "Use Take back there.[/yellow]\n")
+
+
+def _pick_session(wanted: str, backend_url: str, token: str, base: str, assessment_name: str) -> str:
+    """The web console's session whose id is, or starts with, ``wanted``."""
+    try:
+        listed = _agent_api("GET", backend_url, token, f"{base}/sessions")
+    except AgentApiError as exc:
+        _agent_api_failure(exc, assessment_name)
+    ids = [s["id"] for s in listed.get("sessions") or [] if isinstance(s.get("id"), str)]
+    if wanted in ids:
+        return wanted
+    matches = [i for i in ids if i.startswith(wanted)]
+    if len(matches) == 1:
+        return matches[0]
+    what = "matches several sessions" if matches else "is not a session of this assessment"
+    console.print(f"[red]✗ {wanted} {what}.[/red] Its sessions: "
+                  f"{', '.join(i[:8] for i in ids) or 'none'}\n")
+    sys.exit(1)
 
 
 @agent_cli.command("shell")
