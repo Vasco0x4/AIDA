@@ -13,7 +13,7 @@ Agent sessions run by aida-agentd in an assessment's agent container.
 New tables are created by Base.metadata.create_all() (see database.init_db).
 """
 from sqlalchemy import (
-    BigInteger, Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint,
+    BigInteger, Boolean, Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql import func
@@ -110,6 +110,8 @@ class AgentWorker(Base):
     agent_id = Column(String(64), nullable=False)
     tool_use_id = Column(String(64), nullable=True)  # the lead's Agent/Task call
     mission = Column(Text, nullable=False, default="")  # the launch's description
+    # Claude Code runs it in the background: the lead's turn may end before it.
+    background = Column(Boolean, nullable=False, default=False, server_default="false")
     status = Column(String(16), nullable=False, default="running")  # running | completed | failed | stopped
     activity = Column(Text, nullable=True)  # what it is doing now (task_progress)
     last_tool = Column(String(128), nullable=True)

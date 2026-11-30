@@ -118,6 +118,8 @@ def _ensure_columns():
         "ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS kind VARCHAR(20) NOT NULL DEFAULT 'pentest'",
         "ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS forked_from VARCHAR(64)",
         "ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ",
+        # A worker Claude Code runs in the background (it outlives the lead's turn)
+        "ALTER TABLE agent_workers ADD COLUMN IF NOT EXISTS background BOOLEAN NOT NULL DEFAULT FALSE",
     ]
     try:
         with engine.begin() as conn:

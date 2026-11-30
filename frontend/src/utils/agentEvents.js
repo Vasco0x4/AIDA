@@ -588,6 +588,17 @@ export function sessionStats(events, sessionId) {
 }
 
 const TASK_SUBTYPES = new Set(['task_started', 'task_progress', 'task_notification', 'task_updated']);
+const ASYNC_MARKERS = ['async agent launched', 'working in the background'];
+
+/**
+ * A worker launch's result that says Claude Code runs it in the background
+ * ("Async agent launched"): the launch returns at once, the worker goes on,
+ * and its end comes as a task_notification.
+ */
+export function isAsyncLaunch(content) {
+  const head = toolResultText(content).slice(0, 400).toLowerCase();
+  return ASYNC_MARKERS.some((m) => head.includes(m));
+}
 const WORKER_END = { completed: 'completed', failed: 'failed', stopped: 'stopped', killed: 'stopped' };
 const count = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : null);
 
@@ -650,8 +661,12 @@ export function workersFromEvents(events, sessionId) {
     } else if (e.type === 'message.tool_result') {
       const worker = byLaunch.get(d.tool_use_id);
       if (worker && worker.status === 'running') {
-        worker.status = d.is_error ? 'failed' : 'completed';
-        worker.endedAt = e.at;
+        if (!d.is_error && isAsyncLaunch(d.content)) {
+          worker.background = true; // it goes on: its task_notification ends it
+        } else {
+          worker.status = d.is_error ? 'failed' : 'completed';
+          worker.endedAt = e.at;
+        }
       }
       const owner = cards.get(d.tool_use_id);
       if (owner && !d.is_error && parseCardResult(toolResultText(d.content)).cardId !== null) owner.findings += 1;
@@ -679,6 +694,15 @@ export function workersFromEvents(events, sessionId) {
         applyUsage(worker, t.usage);
       }
     } else if (e.type === 'result') {
+      // A foreground worker can't outlive the lead's turn; a background one goes on.
+      for (const worker of list) {
+        if (worker.status === 'running' && !worker.background) {
+          worker.status = 'stopped';
+          worker.endedAt = e.at;
+        }
+      }
+    } else if (e.type === 'state' && (d.state === 'ended' || d.state === 'error')) {
+      // The session is over: whatever still ran stopped with it.
       for (const worker of list) {
         if (worker.status === 'running') {
           worker.status = 'stopped';
@@ -755,6 +779,7 @@ export function activityFromEvents(events, titles = {}, limit = 40) {
   const seen = new Set(); // sessions whose first message was seen
   const launches = new Map(); // a lead's Agent/Task tool_use_id -> mission
   const cardCalls = new Map(); // add_card tool_use_id -> {by, title, severity, type}
+  const ended = new Set(); // launches whose end was shown
   const name = (sid) => titles[sid] || 'Session';
   events.forEach((e, i) => {
     const sid = sids[i];
@@ -784,6 +809,9 @@ export function activityFromEvents(events, titles = {}, limit = 40) {
     } else if (e.type === 'message.tool_result') {
       if (launches.has(d.tool_use_id)) {
         const mission = launches.get(d.tool_use_id);
+        if (!d.is_error && isAsyncLaunch(d.content)) return; // goes on in the background
+        if (ended.has(d.tool_use_id)) return;
+        ended.add(d.tool_use_id);
         push(d.is_error ? 'worker-failed' : 'worker-done', `${mission} ${d.is_error ? 'failed' : 'finished'}`, { who: mission });
       } else if (cardCalls.has(d.tool_use_id) && !d.is_error) {
         const card = cardCalls.get(d.tool_use_id);
@@ -792,6 +820,15 @@ export function activityFromEvents(events, titles = {}, limit = 40) {
           push('card', `${card.by} recorded ${label}: ${card.title}`, { who: card.by, severity: card.severity, cardType: card.type });
         }
       }
+    } else if (e.type === 'message.system' && (d.subtype === 'task_notification' || d.subtype === 'task_updated')) {
+      // A background worker's end.
+      const t = asRecord(d.data) || {};
+      const status = t.status ?? asRecord(t.patch)?.status;
+      if (!t.tool_use_id || !launches.has(t.tool_use_id) || ended.has(t.tool_use_id) || !WORKER_END[status]) return;
+      ended.add(t.tool_use_id);
+      const mission = launches.get(t.tool_use_id);
+      const failed = status === 'failed';
+      push(failed ? 'worker-failed' : 'worker-done', `${mission} ${failed ? 'failed' : status === 'completed' ? 'finished' : 'stopped'}`, { who: mission });
     } else if (e.type === 'state' && sid) {
       if (d.state === 'waiting_approval' && d.detail?.command) {
         push('approval', `${name(sid)} asks to run ${String(d.detail.command).split('\n')[0].slice(0, 120)}`);

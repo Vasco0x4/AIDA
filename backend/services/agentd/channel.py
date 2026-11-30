@@ -128,12 +128,15 @@ async def on_frame(conn: Connection, env: dict) -> None:
         # A top-level tool_result may be a worker's launch returning: close it
         # (a foreground worker may send no terminal task_notification).
         if await run_in_threadpool(workers.close_by_launch, stored["session_id"],
-                                   data.get("tool_use_id"), bool(data.get("is_error"))):
+                                   data.get("tool_use_id"), bool(data.get("is_error")),
+                                   data.get("content")):
             worker_change = "ended"
     elif kind == "state" and data.get("state") in ("idle", "ended", "error", "budget_reached",
                                                    "interrupted"):
-        # The lead's turn ended: no foreground worker outlives it.
-        if await run_in_threadpool(workers.close_running, stored["session_id"]):
+        # The lead's turn ended: no foreground worker outlives it; a background
+        # one goes on, until the session itself ends.
+        everything = data.get("state") in ("ended", "error")
+        if await run_in_threadpool(workers.close_running, stored["session_id"], everything):
             worker_change = "ended"
     await events.relay_event(aid, stored)
     # A worker that starts or ends changes the console's Agents list (its cost,

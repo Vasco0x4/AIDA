@@ -78,8 +78,8 @@ def test_no_cap_and_other_rules():
         assert launch(limiter, f"t{i}", max_workers=None) is None
     other = limiter.check("x", {"subagent_type": "general-purpose"}, 3, ["aida-worker"])
     assert "subagent_type aida-worker" in other
-    background = launch(workers.WorkerLimiter(), "b", run_in_background=True)
-    assert "background workers are not available" in background
+    # A background launch is counted like any other (Claude Code may run any worker there).
+    assert launch(workers.WorkerLimiter(), "b", run_in_background=True) is None
     # No definitions from the backend (older backend): any sub-agent, still capped.
     old = workers.WorkerLimiter()
     assert old.check("y", {"subagent_type": "general-purpose"}, 1, []) is None
@@ -105,6 +105,52 @@ def test_observe_frees_a_slot():
     limiter.observe(SystemMessage(subtype="task_updated",
                                   data={"patch": {"status": "killed"}, "tool_use_id": "t3"}))
     assert len(limiter) == 0
+
+
+ASYNC_ACK = ("Async agent launched successfully. (This tool result is internal metadata.)\n"
+             "agentId: a123 (internal ID)\nThe agent is working in the background.")
+
+
+def test_a_background_worker_keeps_its_slot_until_it_ends():
+    limiter = workers.WorkerLimiter()
+    launch(limiter, "bg", max_workers=1)
+    # The launch returns at once: the worker goes on in the background.
+    limiter.observe(UserMessage(content=[ToolResultBlock(tool_use_id="bg", content=ASYNC_ACK)]))
+    assert set(limiter.running) == {"bg"} and limiter.background == {"bg"}
+    assert launch(limiter, "next", max_workers=1) is not None  # still counted
+    # The lead's turn ends: the background worker keeps its slot.
+    limiter.clear("s-1", keep_background=True)
+    limiter.clear(None, keep_background=True)
+    assert set(limiter.running) == {"bg"}
+    # Its end comes as a task_notification.
+    limiter.observe(SystemMessage(subtype="task_notification",
+                                  data={"status": "completed", "tool_use_id": "bg"}))
+    assert len(limiter) == 0 and limiter.background == set()
+
+
+def test_async_acks_are_recognised():
+    assert workers.is_async_launch(ASYNC_ACK)
+    assert workers.is_async_launch([{"type": "text", "text": ASYNC_ACK}])
+    assert not workers.is_async_launch("## Report\nThe API has an IDOR on /api/users/{id}.")
+    assert not workers.is_async_launch(None)
+    # A foreground report frees the slot; an error result too, even if it quotes the marker.
+    limiter = workers.WorkerLimiter()
+    launch(limiter, "fg")
+    launch(limiter, "err")
+    limiter.observe(UserMessage(content=[
+        ToolResultBlock(tool_use_id="fg", content="Report: nothing found"),
+        ToolResultBlock(tool_use_id="err", content=ASYNC_ACK, is_error=True),
+    ]))
+    assert len(limiter) == 0
+
+
+def test_clear_all_frees_background_workers_too():
+    limiter = workers.WorkerLimiter()
+    limiter.check("a", {"subagent_type": "aida-worker"}, None, ["aida-worker"], owner="s-1")
+    limiter.check("b", {"subagent_type": "aida-worker"}, None, ["aida-worker"], owner="s-2")
+    limiter.observe(UserMessage(content=[ToolResultBlock(tool_use_id="a", content=ASYNC_ACK)]))
+    limiter.clear("s-1")  # the session closed: everything of it goes
+    assert set(limiter.running) == {"b"}
 
 
 @pytest.fixture

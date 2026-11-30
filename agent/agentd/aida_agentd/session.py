@@ -591,9 +591,9 @@ class Session:
                 detail = {"subtype": message.subtype}
         self.interrupting = False
         self.budget_hit = False
-        # Workers run in the foreground (background ones are refused), so none
-        # outlives the turn: every slot of this session is free again.
-        self.workers.clear(self.session_id)
+        # A foreground worker can't outlive the turn; one in the background
+        # goes on (its task_notification frees its slot).
+        self.workers.clear(self.session_id, keep_background=True)
         # Checks still waiting are not refused here: a background subagent
         # (Agent tool) keeps running, and asking, after the main turn ends.
         await self.set_state(state, detail)

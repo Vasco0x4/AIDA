@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import {
   activityFromEvents,
   buildThread,
+  isAsyncLaunch,
   describeStateDetail,
   eventsOfPage,
   flattenCalls,
@@ -326,4 +327,34 @@ test('mergeWorkers carries the backend context of each worker', () => {
   ]);
   assert.deepEqual(merged.find((w) => w.toolUseId === 'call-a').context, { tokens: 50000, window: 200000, percent: 25 });
   assert.equal(merged.find((w) => w.toolUseId === 'call-b').context, undefined);
+});
+
+const ASYNC_ACK = 'Async agent launched successfully. (This tool result is internal metadata.)\nagentId: tz (internal ID)\nThe agent is working in the background.';
+
+test('a background worker stays running past its launch result and the lead turn, until its notification', () => {
+  assert.equal(isAsyncLaunch(ASYNC_ACK), true);
+  assert.equal(isAsyncLaunch([{ type: 'text', text: ASYNC_ACK }]), true);
+  assert.equal(isAsyncLaunch('## Report: nothing found'), false);
+  const events = [
+    launch(1, 'call-z', 'Products sweep'),
+    task(2, 'task_started', { task_id: 'tz', tool_use_id: 'call-z', description: 'Products sweep', task_type: 'local_agent' }),
+    ev(3, 'message.tool_result', { tool_use_id: 'call-z', is_error: false, content: ASYNC_ACK, parent_tool_use_id: null }),
+    ev(4, 'result', { subtype: 'success', is_error: false }),
+  ];
+  let [w] = workersFromEvents(events);
+  assert.equal(w.status, 'running');
+  assert.equal(w.background, true);
+  events.push(task(5, 'task_notification', { task_id: 'tz', tool_use_id: 'call-z', status: 'completed', summary: '40 done' }));
+  [w] = workersFromEvents(events);
+  assert.equal(w.status, 'completed');
+  assert.equal(w.summary, '40 done');
+  const activity = activityFromEvents(events, { 'lead-1': 'Lead session' }).map((a) => a.text);
+  assert.deepEqual(activity, ['Products sweep finished', 'Lead launched Products sweep']);
+  // The session ends while another background worker runs: it stops with it.
+  const ended = [
+    launch(1, 'call-y', 'Users enum'),
+    ev(2, 'message.tool_result', { tool_use_id: 'call-y', is_error: false, content: ASYNC_ACK, parent_tool_use_id: null }),
+    ev(3, 'state', { state: 'ended', detail: { reason: 'stopped' } }),
+  ];
+  assert.equal(workersFromEvents(ended)[0].status, 'stopped');
 });
