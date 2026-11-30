@@ -55,6 +55,60 @@ export async function releaseTerminal(assessmentId) {
   return res.data;
 }
 
+// --- several sessions: /agent/sessions/{sid}/... ----------------------------------
+
+const one = (assessmentId, sessionId) => `${base(assessmentId)}/sessions/${encodeURIComponent(sessionId)}`;
+
+/** {sessions: [{id, title, kind, state, numbers, workers, ...}], active_sessions, max_sessions}. */
+export async function listAgentSessions(assessmentId, { archived = false } = {}) {
+  const res = await apiClient.get(`${base(assessmentId)}/sessions`, { params: archived ? { archived: true } : {} });
+  return res.data;
+}
+
+/**
+ * A new session next to the others. body: {prompt, title?, kind?: "pentest" |
+ * "free", fork_from?: session id (start as a copy of its conversation),
+ * model?, approval_mode?}. Answers the status, `session` being the new one.
+ */
+export async function createAgentSession(assessmentId, body) {
+  const res = await apiClient.post(`${base(assessmentId)}/sessions`, body, { timeout: 150000 });
+  return res.data;
+}
+
+/** A message to that session: during its run, or a new turn (it resumes when it has no process). */
+export async function messageAgentSession(assessmentId, sessionId, text) {
+  const res = await apiClient.post(`${one(assessmentId, sessionId)}/message`, { text }, { timeout: 150000 });
+  return res.data;
+}
+
+export async function interruptAgentSession(assessmentId, sessionId) {
+  const res = await apiClient.post(`${one(assessmentId, sessionId)}/interrupt`);
+  return res.data;
+}
+
+/** body: {title?, model?, approval_mode?, archived?} */
+export async function patchAgentSession(assessmentId, sessionId, body) {
+  const res = await apiClient.patch(one(assessmentId, sessionId), body);
+  return res.data;
+}
+
+export async function stopAgentSession(assessmentId, sessionId) {
+  const res = await apiClient.delete(one(assessmentId, sessionId));
+  return res.data;
+}
+
+/** Take that session back from `aida run --session`. */
+export async function releaseAgentSessionTerminal(assessmentId, sessionId) {
+  const res = await apiClient.delete(`${one(assessmentId, sessionId)}/terminal`);
+  return res.data;
+}
+
+/** Stop one worker of the session: whatever it does next is refused, so it ends and reports. */
+export async function stopAgentWorker(assessmentId, sessionId, agentId) {
+  const res = await apiClient.post(`${one(assessmentId, sessionId)}/workers/${encodeURIComponent(agentId)}/stop`);
+  return res.data;
+}
+
 /** One page of agent_events, in id order. */
 export async function listEvents(assessmentId, { afterId = null, limit = 200 } = {}) {
   const params = { limit };
@@ -116,7 +170,7 @@ const KNOWN_ERRORS = {
   container_unavailable: 'The agent container could not start: the runner did not answer or refused it.',
   container_outdated: 'The agent container must be recreated first (Container › Recreate): it was made by an older AIDA or its key was revoked.',
   agentd_unreachable: 'The agent did not connect within 60 seconds. Check its container.',
-  session_busy: 'A session is already running here, or the terminal holds it.',
+  session_busy: 'This session is already running, or the terminal holds it.',
   budget_reached: 'The budget of this assessment is reached. Raise it in Settings › AI to go on.',
   invalid_model: 'This model is not allowed for this assessment.',
 };
@@ -153,6 +207,14 @@ export default {
   updateSession,
   stopSession,
   releaseTerminal,
+  listAgentSessions,
+  createAgentSession,
+  messageAgentSession,
+  interruptAgentSession,
+  patchAgentSession,
+  stopAgentSession,
+  releaseAgentSessionTerminal,
+  stopAgentWorker,
   listEvents,
   listAllEvents,
   getContainer,

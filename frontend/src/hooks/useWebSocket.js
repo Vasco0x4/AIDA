@@ -18,7 +18,8 @@ const WS_URL = resolveWsBaseUrl();
 const RECONNECT_DELAY = 3000; // 3 seconds
 const MAX_RECONNECT_ATTEMPTS = 10;
 
-export function useWebSocket(assessmentId = null) {
+/** `enabled: false`: no socket (a hook that borrows its page's socket instead). */
+export function useWebSocket(assessmentId = null, { enabled = true } = {}) {
   const ws = useRef(null);
   const reconnectAttempts = useRef(0);
   const reconnectTimeout = useRef(null);
@@ -184,6 +185,7 @@ export function useWebSocket(assessmentId = null) {
   // effect already tears down the old socket and opens the new one — a second
   // assessmentId effect previously double-connected on every mount/change.
   useEffect(() => {
+    if (!enabled) return undefined;
     connect();
 
     // Ping every 30 seconds to keep connection alive
@@ -198,7 +200,7 @@ export function useWebSocket(assessmentId = null) {
       clearInterval(pingInterval);
       disconnect();
     };
-  }, [connect, disconnect, ping]);
+  }, [connect, disconnect, ping, enabled]);
 
   return {
     isConnected,

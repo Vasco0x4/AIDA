@@ -1,5 +1,5 @@
-import { useState, useEffect, useRef, useMemo } from 'react';
-import { useParams, Link, useLocation } from 'react-router-dom';
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { useParams, Link, useLocation, useNavigate } from 'react-router-dom';
 import { Target, Server, Shield, ArrowLeft, Eye, TrendingUp, Filter, FolderOpen, RefreshCw, Download, Send, Plus, ChevronDown } from '../components/icons';
 import apiClient from '../services/api';
 import workspaceService from '../services/workspaceService';
@@ -14,8 +14,15 @@ import AttackTimeline from '../components/assessment/AttackTimeline';
 import SendReportModal from '../components/assessment/SendReportModal';
 import LaunchAgentMenu from '../components/assessment/LaunchAgentMenu';
 import AgentStatusPill from '../components/agent/AgentStatusPill';
+import AgentPanel from '../components/agent/AgentPanel';
+import NewSessionDialog from '../components/agent/NewSessionDialog';
+import AgentsTab from '../components/assessment/AgentsTab';
 import { useAgentStatus } from '../hooks/useAgentStatus';
-import { effectiveAgentState } from '../utils/agentStatus';
+import { useAgentConsole } from '../hooks/useAgentConsole';
+import { useAuth } from '../contexts/AuthContext';
+import { defaultSessionId, sessionState, takesAPlace } from '../utils/agentStatus';
+import { ASSESSMENT_TABS, searchWithTab, tabFromLocation } from '../utils/assessmentTabs';
+import { Bot } from '../components/icons';
 
 import ChangeContainerModal from '../components/workspace/ChangeContainerModal';
 import MethodologyReport from '../components/assessment/MethodologyReport';
@@ -71,10 +78,74 @@ const AssessmentDetail = () => {
     return () => document.removeEventListener('mousedown', onDown);
   }, [showPdfMenu]);
 
-  // WebSocket connection for real-time updates
-  const { subscribe } = useWebSocket(id);
+  // WebSocket connection for real-time updates (the agent panel uses it too)
+  const socket = useWebSocket(id);
+  const { subscribe } = socket;
   const agentStatus = useAgentStatus(id, subscribe);
   const location = useLocation();
+  const navigate = useNavigate();
+  const { user } = useAuth();
+
+  // Tabs: ?tab=, or the tab an anchor link (#card-12...) lives in.
+  const tab = tabFromLocation(location.search, location.hash);
+  const showTab = useCallback((next) => {
+    navigate({ pathname: location.pathname, search: searchWithTab(location.search, next) });
+  }, [navigate, location.pathname, location.search]);
+
+  // The agent panel (⌘J): open or not per assessment, the session it follows.
+  const panelKey = `aida-agent-panel-${id}`;
+  const [panelOpen, setPanelOpen] = useState(() => {
+    try {
+      return localStorage.getItem(`aida-agent-panel-${id}`) === 'open';
+    } catch {
+      return false;
+    }
+  });
+  const [followedId, setFollowedId] = useState(() => new URLSearchParams(location.search).get('session'));
+  const [newSessionFor, setNewSessionFor] = useState(null); // {forkFrom} while the dialog is open
+  const [agentWanted, setAgentWanted] = useState(false);
+  useEffect(() => {
+    try {
+      localStorage.setItem(panelKey, panelOpen ? 'open' : 'closed');
+    } catch {
+      // private mode: the panel just won't remember
+    }
+  }, [panelKey, panelOpen]);
+  useEffect(() => {
+    if (panelOpen || tab === 'agents') setAgentWanted(true);
+  }, [panelOpen, tab]);
+  const agent = useAgentConsole(id, { actor: user?.username || 'admin', enabled: agentWanted, socket });
+  const agentSessions = agent.status?.sessions || agentStatus.status?.sessions || [];
+  useEffect(() => {
+    if (followedId && agentSessions.some((x) => x.id === followedId)) return;
+    const next = defaultSessionId(agentSessions);
+    if (next && next !== followedId) setFollowedId(next);
+  }, [agentSessions, followedId]);
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setPanelOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  const follow = useCallback((sid, workerToolUseId = null) => {
+    setFollowedId(sid);
+    setPanelOpen(true);
+    if (workerToolUseId) {
+      window.setTimeout(() => {
+        const el = document.getElementById(`worker-${workerToolUseId}`);
+        el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 400);
+    }
+  }, []);
+  const createSession = useCallback(async ({ prompt, kind, forkFrom, approvalMode }) => {
+    setAgentWanted(true);
+    const sid = await agent.send(prompt, { mode: 'start', kind, forkFrom, approvalMode });
+    if (sid) follow(sid);
+  }, [agent, follow]);
 
   // Links like #card-12 or #command-history (agent console, search) land
   // once the data is there.
@@ -381,7 +452,12 @@ const AssessmentDetail = () => {
     );
   }
 
+  const pillSession = agentSessions.find((x) => x.id === defaultSessionId(agentSessions)) || null;
+  const activeCount = agentSessions.filter((x) => takesAPlace(sessionState(x))).length;
+
   return (
+    <div className="flex items-start">
+    <div className="min-w-0 flex-1">
     <div className="max-w-7xl mx-auto p-6 space-y-4">
       {/* Header compact */}
       <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-700 pb-4">
@@ -397,11 +473,11 @@ const AssessmentDetail = () => {
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-lg font-semibold text-gray-900 dark:text-neutral-100">{assessment.name}</h1>
-              {agentStatus.available && agentStatus.status?.session && (
+              {agentStatus.available && pillSession && (
                 <AgentStatusPill
-                  state={effectiveAgentState({ statusAvailable: true, status: agentStatus.status })}
-                  to={`/assessments/${id}/agent`}
-                  prefix="Agent · "
+                  state={sessionState(pillSession)}
+                  to={`/assessments/${id}?tab=agents`}
+                  prefix={activeCount > 1 ? `${activeCount} agents · ` : 'Agent · '}
                 />
               )}
             </div>
@@ -528,7 +604,20 @@ const AssessmentDetail = () => {
             <Send className="w-3.5 h-3.5" />
             <span>Send</span>
           </button>
-          <LaunchAgentMenu assessmentId={id} assessmentName={assessment.name} />
+          <button
+            type="button"
+            onClick={() => setPanelOpen((v) => !v)}
+            aria-pressed={panelOpen}
+            title="The agent panel (⌘J / Ctrl+J)"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors ${panelOpen
+              ? 'border-primary-300 bg-primary-50 text-primary-700 dark:border-primary-700 dark:bg-primary-950/40 dark:text-primary-300'
+              : 'border-primary-600 bg-primary-600 text-white hover:bg-primary-700'}`}
+          >
+            <Bot className="w-3.5 h-3.5" />
+            <span>Agent</span>
+            <kbd className={`ml-0.5 rounded px-1 font-mono text-[10px] ${panelOpen ? 'bg-primary-100 dark:bg-primary-900/60' : 'bg-primary-700/60'}`}>⌘J</kbd>
+          </button>
+          <LaunchAgentMenu assessmentId={id} assessmentName={assessment.name} onOpenPanel={() => setPanelOpen(true)} />
         </div>
       </div>
 
@@ -553,6 +642,32 @@ const AssessmentDetail = () => {
         />
       )}
 
+      <div role="tablist" aria-label="Assessment sections" className="flex flex-wrap gap-1 border-b border-neutral-200 dark:border-neutral-700">
+        {ASSESSMENT_TABS.map((t) => {
+          const selected = tab === t.id;
+          const count = { findings: stats.totalCards, recon: stats.recon, commands: stats.commands }[t.id];
+          const agentsWaiting = t.id === 'agents' ? agentSessions.reduce((n, x) => n + (Number(x.numbers?.waiting_approval) || 0), 0) : 0;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              onClick={() => showTab(t.id)}
+              className={`-mb-px inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium transition-colors ${selected
+                ? 'border-primary-500 text-neutral-900 dark:text-neutral-100'
+                : 'border-transparent text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200'}`}
+            >
+              {t.id === 'agents' && activeCount > 0 && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" aria-hidden />}
+              {t.label}
+              {count !== undefined && <span className="text-xs tabular-nums text-neutral-400">{count}</span>}
+              {agentsWaiting > 0 && <span className="rounded-full bg-amber-500 px-1.5 text-[10px] font-semibold text-white" aria-label={`${agentsWaiting} waiting for you`}>{agentsWaiting}</span>}
+            </button>
+          );
+        })}
+      </div>
+
+      {tab === 'overview' && (<>
       {/* Stats en ligne compactes */}
       <div className="grid grid-cols-6 gap-3 text-center">
         <div className="bg-gray-50 dark:bg-neutral-800 p-3 rounded border border-neutral-200 dark:border-neutral-700">
@@ -659,9 +774,11 @@ const AssessmentDetail = () => {
       <div>
         <ContextDocumentsPanel assessmentId={parseInt(id)} />
       </div>
+      </>)}
 
 
 
+      {tab === 'recon' && (<>
       {/* Reconnaissance Data - Dynamic Categories */}
       <div className="space-y-3">
         <h2 className="text-sm font-semibold text-gray-800 dark:text-neutral-100">Reconnaissance Data</h2>
@@ -687,6 +804,9 @@ const AssessmentDetail = () => {
         </div>
       </div>
 
+      </>)}
+
+      {tab === 'findings' && (<>
       {/* Cards & Findings - Compact Horizontal Layout */}
       <div>
         <div className="flex items-center justify-between mb-3">
@@ -912,7 +1032,9 @@ const AssessmentDetail = () => {
 
       {/* Methodology Report */}
       <MethodologyReport assessmentId={parseInt(id)} />
+      </>)}
 
+      {tab === 'commands' && (<>
       {/* Command History - Version compacte et navigable */}
       <div id="command-history" className="bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg scroll-mt-20">
         <div className="px-4 py-3 border-b border-neutral-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-900">
@@ -925,12 +1047,29 @@ const AssessmentDetail = () => {
           <CommandHistoryRefactored commands={commands} />
         </div>
       </div>
+      </>)}
+
+      {tab === 'agents' && (
+        <AgentsTab
+          assessmentId={id}
+          assessmentName={assessment.name}
+          agent={agent}
+          onFollow={follow}
+          onNewSession={() => setNewSessionFor({ forkFrom: null })}
+          onFork={(sid) => setNewSessionFor({ forkFrom: sid })}
+          onShowCommands={() => showTab('commands')}
+        />
+      )}
+
+      {tab === 'overview' && (<>
       {/* Attack Timeline */}
       <div className="bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg">
         <div className="p-4">
           <AttackTimeline assessmentId={parseInt(id)} />
         </div>
       </div>
+
+      </>)}
 
       {/* Send Report Modal */}
       {showSendReport && (
@@ -941,6 +1080,33 @@ const AssessmentDetail = () => {
         />
       )}
 
+    </div>
+    </div>
+
+      {panelOpen && (
+        <div className="fixed bottom-0 right-0 top-14 z-40 w-full shadow-2xl sm:w-[28rem] xl:sticky xl:top-14 xl:z-auto xl:-my-6 xl:-mr-6 xl:h-[calc(100vh-3.5rem)] xl:flex-shrink-0 xl:shadow-none">
+          <AgentPanel
+            assessmentId={id}
+            agent={agent}
+            followedId={followedId}
+            onFollow={follow}
+            onClose={() => setPanelOpen(false)}
+            onNewSession={() => setNewSessionFor({ forkFrom: null })}
+            onShowTab={showTab}
+          />
+        </div>
+      )}
+
+      <NewSessionDialog
+        open={newSessionFor !== null}
+        onClose={() => setNewSessionFor(null)}
+        onCreate={createSession}
+        sessions={agentSessions}
+        forkFrom={newSessionFor?.forkFrom || null}
+        activeCount={activeCount}
+        maxSessions={agent.status?.max_sessions ?? agentStatus.status?.max_sessions ?? null}
+        containerName={agent.container?.name || null}
+      />
     </div>
   );
 };

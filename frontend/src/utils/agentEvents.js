@@ -715,6 +715,7 @@ export function mergeWorkers(fromEvents, fromStatus) {
       commands: Math.max(w.commands, s.commands || 0),
       costUsd: s.cost_usd ?? null,
       waitingApproval: s.waiting_approval || 0,
+      context: s.context || null,
     };
   });
   for (const s of status) {
@@ -735,11 +736,75 @@ export function mergeWorkers(fromEvents, fromStatus) {
       findings: 0,
       costUsd: s.cost_usd ?? null,
       waitingApproval: s.waiting_approval || 0,
+      context: s.context || null,
       startedAt: s.started_at || null,
       endedAt: s.ended_at || null,
     });
   }
   return merged;
+}
+
+/**
+ * What happened on the assessment's agents, newest first: sessions that
+ * start or end, workers launched and done, findings recorded (by the lead
+ * or by a worker), approvals asked. `titles`: session id -> its name.
+ */
+export function activityFromEvents(events, titles = {}, limit = 40) {
+  const sids = sessionOfEvents(events);
+  const out = [];
+  const seen = new Set(); // sessions whose first message was seen
+  const launches = new Map(); // a lead's Agent/Task tool_use_id -> mission
+  const cardCalls = new Map(); // add_card tool_use_id -> {by, title, severity, type}
+  const name = (sid) => titles[sid] || 'Session';
+  events.forEach((e, i) => {
+    const sid = sids[i];
+    const d = e.data || {};
+    const push = (kind, text, extra = {}) => out.push({ key: `${e.id}-${kind}-${out.length}`, at: e.at, sessionId: sid, kind, text, ...extra });
+    if (e.type === 'message.user' && !d.parent_tool_use_id && sid && !seen.has(sid)) {
+      seen.add(sid);
+      push('session', `${name(sid)} started`);
+    } else if (e.type === 'message.assistant') {
+      const parent = d.parent_tool_use_id || null;
+      for (const b of d.blocks || []) {
+        if (b.type !== 'tool_use' || !b.tool_use_id) continue;
+        const input = asRecord(b.input) || {};
+        if (!parent && isSubagentTool(b.name)) {
+          const mission = input.description || input.subagent_type || 'a worker';
+          launches.set(b.tool_use_id, mission);
+          push('launch', `Lead launched ${mission}`, { who: 'Lead' });
+        } else if (isAddCardTool(b.name)) {
+          cardCalls.set(b.tool_use_id, {
+            by: parent && launches.has(parent) ? launches.get(parent) : 'Lead',
+            title: input.title || 'a card',
+            severity: input.severity || null,
+            type: input.card_type || 'finding',
+          });
+        }
+      }
+    } else if (e.type === 'message.tool_result') {
+      if (launches.has(d.tool_use_id)) {
+        const mission = launches.get(d.tool_use_id);
+        push(d.is_error ? 'worker-failed' : 'worker-done', `${mission} ${d.is_error ? 'failed' : 'finished'}`, { who: mission });
+      } else if (cardCalls.has(d.tool_use_id) && !d.is_error) {
+        const card = cardCalls.get(d.tool_use_id);
+        if (parseCardResult(toolResultText(d.content)).cardId !== null) {
+          const label = card.type === 'finding' ? 'a finding' : `an ${card.type}`;
+          push('card', `${card.by} recorded ${label}: ${card.title}`, { who: card.by, severity: card.severity, cardType: card.type });
+        }
+      }
+    } else if (e.type === 'state' && sid) {
+      if (d.state === 'waiting_approval' && d.detail?.command) {
+        push('approval', `${name(sid)} asks to run ${String(d.detail.command).split('\n')[0].slice(0, 120)}`);
+      } else if (d.state === 'ended') {
+        push('ended', `${name(sid)} stopped`);
+      } else if (d.state === 'error') {
+        push('error', `${name(sid)} hit an error`);
+      } else if (d.state === 'held_by_terminal') {
+        push('terminal', `${name(sid)} went to the terminal`);
+      }
+    }
+  });
+  return out.reverse().slice(0, limit);
 }
 
 /** The last `state` of a session in the events, or null. */

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import {
+  activityFromEvents,
   buildThread,
   describeStateDetail,
   eventsOfPage,
@@ -292,4 +293,37 @@ test('mergeWorkers: cost and waiting commands from the backend', () => {
   assert.equal(b.costUsd, undefined);
   assert.equal(c.status, 'completed');
   assert.deepEqual(mergeWorkers(fromEvents, null), fromEvents);
+});
+
+test('activityFromEvents: sessions, launches, findings by worker, ends, approvals', () => {
+  const events = [
+    ev(0, 'message.user', { text: 'Split the two APIs' }),
+    ...workerRun(),
+    ev(10, 'message.tool_result', { tool_use_id: 'call-b', is_error: false, content: 'report', parent_tool_use_id: null }),
+    ev(11, 'state', { state: 'waiting_approval', detail: { command: 'curl -s https://api1.lab/orders/2\nsecond line' } }),
+    ev(12, 'state', { state: 'ended', detail: { reason: 'stopped' } }),
+  ];
+  const activity = activityFromEvents(events, { 'lead-1': 'API split' });
+  assert.deepEqual(activity.map((a) => a.text), [
+    'API split stopped',
+    'API split asks to run curl -s https://api1.lab/orders/2',
+    'Auth flow - app.lab finished',
+    'API api1.lab recorded a finding: api1.lab: IDOR',
+    'Lead launched Auth flow - app.lab',
+    'Lead launched API api1.lab',
+    'API split started',
+  ]);
+  const card = activity.find((a) => a.kind === 'card');
+  assert.equal(card.who, 'API api1.lab');
+  assert.equal(card.severity, 'HIGH');
+  assert.ok(activity.every((a) => a.sessionId === 'lead-1'));
+  assert.equal(activityFromEvents(events, {}, 2).length, 2);
+});
+
+test('mergeWorkers carries the backend context of each worker', () => {
+  const merged = mergeWorkers(workersFromEvents(workerRun()), [
+    { agent_id: 'ta', tool_use_id: 'call-a', status: 'running', context: { tokens: 50000, window: 200000, percent: 25 } },
+  ]);
+  assert.deepEqual(merged.find((w) => w.toolUseId === 'call-a').context, { tokens: 50000, window: 200000, percent: 25 });
+  assert.equal(merged.find((w) => w.toolUseId === 'call-b').context, undefined);
 });
