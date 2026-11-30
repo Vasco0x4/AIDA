@@ -83,16 +83,22 @@ def definitions(agents: Dict[str, dict]) -> Optional[Dict[str, AgentDefinition]]
 
 
 class WorkerLimiter:
-    """Counts the workers running now, by the tool_use_id of their launch."""
+    """Counts the workers running now, by the tool_use_id of their launch.
+
+    One limiter serves the whole container: the workers of every session
+    count against the cap, and each slot remembers the session (``owner``)
+    that took it, so a session that ends frees only its own.
+    """
 
     def __init__(self) -> None:
         self.running: Dict[str, str] = {}  # tool_use_id -> description
+        self.owners: Dict[str, Optional[str]] = {}  # tool_use_id -> session
 
     def __len__(self) -> int:
         return len(self.running)
 
     def check(self, tool_use_id: Optional[str], tool_input: dict, max_workers: Optional[int],
-              allowed_types: Iterable[str]) -> Optional[str]:
+              allowed_types: Iterable[str], owner: Optional[str] = None) -> Optional[str]:
         """None to let the launch go on (and count it), or why it is refused."""
         allowed = set(allowed_types)
         agent_type = tool_input.get("subagent_type")
@@ -105,19 +111,33 @@ class WorkerLimiter:
                     "foreground: several launches in the same message already run in parallel.")
         if max_workers is not None and len(self.running) >= max_workers:
             busy = "; ".join(sorted(self.running.values()))[:600]
-            return (f"AIDA: {len(self.running)} workers are already running (limit {max_workers}"
-                    f": {busy}). Wait for one of them to report, then launch this mission.")
+            return (f"AIDA: {len(self.running)} workers are already running on this assessment "
+                    f"(limit {max_workers}: {busy}). Wait for one of them to report, then "
+                    f"launch this mission.")
         if tool_use_id:
             description = tool_input.get("description")
             self.running[tool_use_id] = description if isinstance(description, str) else tool_use_id
+            self.owners[tool_use_id] = owner
         return None
 
     def finish(self, tool_use_id: Optional[str]) -> None:
         if tool_use_id:
             self.running.pop(tool_use_id, None)
+            self.owners.pop(tool_use_id, None)
 
-    def clear(self) -> None:
-        self.running.clear()
+    def count(self, owner: Optional[str] = None) -> int:
+        if owner is None:
+            return len(self.running)
+        return sum(1 for o in self.owners.values() if o == owner)
+
+    def clear(self, owner: Optional[str] = None) -> None:
+        """Free every slot, or only those of one session."""
+        if owner is None:
+            self.running.clear()
+            self.owners.clear()
+            return
+        for use_id in [u for u, o in self.owners.items() if o == owner]:
+            self.finish(use_id)
 
     def observe(self, message: Any) -> None:
         """Frees a slot when a worker's launch gets its result, or its task ends."""

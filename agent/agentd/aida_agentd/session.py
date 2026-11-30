@@ -1,9 +1,14 @@
-"""One Claude Code session at a time, driven by the backend's commands.
+"""Claude Code sessions driven by the backend's commands, several at once.
 
-The `ClaudeSDKClient` of a session is owned by a single task (`LiveClient`):
-it connects, runs the commands queued for it (query, interrupt, set_model)
-and disconnects, as the SDK asks. A child task reads the session's messages
-and turns them into events.
+Each session (``Session``) has its own ClaudeSDKClient, owned by a single
+task (``LiveClient``): it connects, runs the commands queued for it (query,
+interrupt, set_model) and disconnects, as the SDK asks. A child task reads
+the session's messages and turns them into events.
+
+``Agentd`` routes the backend's messages to the sessions by their session_id
+(the latest session when a message has none, as older backends send). The
+sessions all run in this one container: they share the workspace and the cap
+on workers running at once.
 
 States (contract, 3.2): idle, starting, running, waiting_approval,
 interrupted, budget_reached, error, ended, held_by_terminal.
@@ -11,13 +16,14 @@ interrupted, budget_reached, error, ended, held_by_terminal.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import os
 import re
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Deque, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Deque, Dict, List, Optional, Set, Tuple
 
 import claude_agent_sdk
 from claude_agent_sdk import (
@@ -46,7 +52,11 @@ INTERRUPT_TIMEOUT = 15.0
 # the state still moves on.
 INTERRUPT_SETTLE = 10.0
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
 MAX_PROMPT_ARG = 100_000
+# Sessions kept when they no longer run, to answer hello and resumes; the
+# oldest go first.
+KEPT_SESSIONS = 20
 
 DENY_MESSAGES = {
     "timeout": "AIDA: the command was not approved in time (approval timeout). "
@@ -58,6 +68,8 @@ DENY_MESSAGES = {
     "replaced": "AIDA: a new session replaced this one.",
     "session_error": "AIDA: the session ended unexpectedly.",
     "unsupported_tool": "AIDA: this tool can't be approved.",
+    "worker_stopped": "AIDA: the operator stopped this worker. Do not run anything else: end "
+                      "your mission now and report what you found so far.",
 }
 
 
@@ -67,6 +79,18 @@ def deny_message(reason: Optional[str]) -> str:
     if reason:
         return f"AIDA: the operator refused the command: {clip(reason, 2000)[0]}"
     return "AIDA: the operator refused the command."
+
+
+def valid_session_id(value: Any) -> bool:
+    return isinstance(value, str) and bool(SESSION_ID.match(value))
+
+
+def _deny(reason: str) -> dict:
+    return {"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": reason,
+    }}
 
 
 @dataclass
@@ -81,6 +105,8 @@ class SessionInfo:
     # Workers the lead may launch (workers.clean_agents) and how many at once.
     agents: Dict[str, dict] = field(default_factory=dict)
     max_workers: Optional[int] = None
+    # A new session that starts as a copy of this session's conversation.
+    fork_from: Optional[str] = None
 
 
 @dataclass
@@ -94,6 +120,7 @@ class PendingCheck:
     command: str = ""
     waiting_human: bool = False
     pending_command_id: Any = None
+    agent_id: Optional[str] = None
 
 
 class LiveClient:
@@ -197,84 +224,57 @@ class LiveClient:
                 self._commands.put_nowait((None, None))
 
 
-class Agentd:
-    """The daemon: the backend channel plus the current session."""
+class Session:
+    """One Claude Code session: its settings, state, process and waiting checks."""
 
-    def __init__(self, config: Config):
-        self.config = config
+    def __init__(self, agentd: "Agentd", info: SessionInfo, seq: int = 0):
+        self.agentd = agentd
+        self.config = agentd.config
+        self.info = info
+        # Creation order: the highest is the latest session.
+        self.seq = seq
         self.state = "idle"
         self.detail: Optional[dict] = None
-        self.info: Optional[SessionInfo] = None
         self.live: Optional[LiveClient] = None
         self.pending: Dict[str, PendingCheck] = {}
-        self.workers = workers.WorkerLimiter()
-        self.claude_code_version: Optional[str] = None
         self.interrupting = False
         self.budget_hit = False
+        # Workers the operator stopped: every action of theirs is refused.
+        self.stopped_agents: Set[str] = set()
         self._ops = asyncio.Lock()
         self._stderr: Deque[str] = deque(maxlen=40)
-        self._tasks: set = set()
-        self.channel = Channel(config, self.handle, self.hello, self.resend)
-
-    # --- channel callbacks ------------------------------------------------------
 
     @property
-    def session_id(self) -> Optional[str]:
-        return self.info.session_id if self.info else None
+    def session_id(self) -> str:
+        return self.info.session_id
 
-    def hello(self) -> dict:
+    @property
+    def channel(self) -> Channel:
+        return self.agentd.channel
+
+    @property
+    def workers(self) -> workers.WorkerLimiter:
+        return self.agentd.workers
+
+    @property
+    def running(self) -> bool:
+        """A Claude Code process, a busy state or the terminal: not to be dropped."""
+        return (self.state in BUSY_STATES or self.state == "held_by_terminal"
+                or bool(self.live and self.live.alive))
+
+    def summary(self) -> dict:
         data = {
-            "agentd_version": AGENTD_VERSION,
-            "sdk_version": getattr(claude_agent_sdk, "__version__", None),
-            "claude_code_version": self.claude_code_version,
+            "session_id": self.session_id,
             "state": self.state,
+            "model": self.info.model,
+            "approval_mode": self.info.approval_mode,
+            "live": bool(self.live and self.live.alive),
         }
-        if self.info is not None:
-            data["session_id"] = self.info.session_id
-            data["model"] = self.info.model
-            data["approval_mode"] = self.info.approval_mode
-            data["live"] = bool(self.live and self.live.alive)
         if self.detail:
             data["detail"] = self.detail
         return data
 
-    def resend(self) -> List[dict]:
-        """Tool checks still waiting: sent again after each reconnection."""
-        return [pc.envelope for pc in self.pending.values() if not pc.future.done()]
-
-    async def handle(self, env: dict) -> None:
-        kind, data = env["type"], env.get("data") or {}
-        if kind == "tool.decision":
-            self._decide(data)
-        elif kind == "tool.pending":
-            await self._mark_pending(data)
-        elif kind == "session.start":
-            self._spawn(self._op(self._start, data))
-        elif kind == "session.message":
-            self._spawn(self._op(self._message, data))
-        elif kind == "session.interrupt":
-            self._spawn(self._op(self._interrupt, data))
-        elif kind == "session.set_model":
-            self._spawn(self._op(self._set_model, data))
-        elif kind == "session.set_approval_mode":
-            self._spawn(self._op(self._set_approval_mode, data))
-        elif kind == "session.stop":
-            self._spawn(self._op(self._stop, data))
-        elif kind == "terminal.handoff":
-            self._spawn(self._op(self._handoff, data))
-        elif kind == "terminal.release":
-            self._spawn(self._op(self._release, data))
-        elif kind == "welcome":
-            pass
-        else:
-            log.info("ignored a message of unknown type %r", kind)
-
-    def _spawn(self, coro) -> None:
-        task = asyncio.ensure_future(coro)
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-
-    async def _op(self, fn, data: dict) -> None:
+    async def op(self, fn, data: dict) -> None:
         async with self._ops:
             try:
                 await fn(data)
@@ -309,18 +309,20 @@ class Agentd:
         if self.state == "held_by_terminal":
             await self.error("session_busy", "the terminal holds the session")
             return
-        session_id = data.get("session_id") if isinstance(data.get("session_id"), str) else None
+        # A start that names its session resumes it, unless it says otherwise.
+        named = valid_session_id(data.get("session_id"))
         resume = data.get("resume")
-        resume = bool(session_id) if resume is None else bool(resume) and bool(session_id)
-        if not session_id:
-            session_id = str(uuid.uuid4())
+        resume = named if resume is None else bool(resume) and named
+        fork_from = data.get("fork_from")
+        if resume or not valid_session_id(fork_from) or fork_from == self.session_id:
+            fork_from = None
         approval_mode = data.get("approval_mode")
         if approval_mode not in APPROVAL_MODES:
             approval_mode = "settings"
         max_turns = data.get("max_turns")
         await self._close_live("replaced")
         self.info = SessionInfo(
-            session_id=session_id,
+            session_id=self.session_id,
             resume=resume,
             model=data.get("model") if isinstance(data.get("model"), str) else None,
             approval_mode=approval_mode,
@@ -329,8 +331,10 @@ class Agentd:
             max_turns=max_turns if isinstance(max_turns, int) and max_turns > 0 else None,
             agents=workers.clean_agents(data.get("agents")),
             max_workers=workers.clean_max_workers(data.get("max_workers")),
+            fork_from=fork_from,
         )
-        self._write_files()
+        self.stopped_agents.clear()
+        self.agentd.write_files(self.info.system_prompt)
         await self.set_state("starting")
         if await self._open_live():
             await self._send_prompt(prompt)
@@ -342,9 +346,6 @@ class Agentd:
             return
         if self.state == "held_by_terminal":
             await self.error("session_busy", "the terminal holds the session")
-            return
-        if self.info is None:
-            await self.error("no_session", "no session to send the message to: start one first")
             return
         if self.live is None or not self.live.alive:
             if not self.info.env:
@@ -367,7 +368,7 @@ class Agentd:
             log.warning("interrupt failed: %s", exc)
             await self.error("interrupt_failed", str(exc))
         self._deny_all("interrupted")
-        self._spawn(self._settle_interrupt())
+        self.agentd.spawn(self._settle_interrupt())
 
     async def _settle_interrupt(self) -> None:
         await asyncio.sleep(INTERRUPT_SETTLE)
@@ -377,8 +378,7 @@ class Agentd:
 
     async def _set_model(self, data: dict) -> None:
         model = data.get("model") if isinstance(data.get("model"), str) else None
-        if self.info is not None:
-            self.info.model = model
+        self.info.model = model
         if self.live is not None and self.live.alive:
             await self.live.call(lambda c: c.set_model(model))
         await self.emit("message.system", {"subtype": "model_changed", "data": {"model": model}})
@@ -388,47 +388,45 @@ class Agentd:
         if mode not in APPROVAL_MODES:
             await self.error("invalid_request", f"unknown approval mode {mode!r}")
             return
-        if self.info is not None:
-            self.info.approval_mode = mode
+        self.info.approval_mode = mode
         await self.emit("message.system", {"subtype": "approval_mode_changed",
                                            "data": {"approval_mode": mode}})
 
     async def _stop(self, data: dict) -> None:
         await self._close_live("session_stopped")
-        if self.info is None:
-            await self.set_state("idle")
-            return
         self.info.env = {}  # the gateway token is revoked by the backend
         await self.set_state("ended", {"reason": "stopped"})
 
     async def _handoff(self, data: dict) -> None:
         prompt = data.get("system_prompt")
-        if isinstance(prompt, str) and prompt and self.info is not None:
+        if isinstance(prompt, str) and prompt:
             self.info.system_prompt = prompt
-        self._write_files(prompt if isinstance(prompt, str) else None)
+        self.agentd.write_files(self.info.system_prompt)
         await self._close_live("terminal_handoff")
-        if self.info is not None:
-            self.info.env = {}
+        self.info.env = {}
         await self.set_state("held_by_terminal")
 
     async def _release(self, data: dict) -> None:
         if self.state == "held_by_terminal":
             await self.set_state("ended", {"reason": "terminal_released"})
 
-    # --- the Claude Code process --------------------------------------------------------
+    async def _stop_worker(self, data: dict) -> None:
+        """Every further action of the worker is refused: it ends and reports."""
+        agent_id = data.get("agent_id")
+        if not valid_session_id(agent_id):
+            await self.error("invalid_request", "worker.stop needs the worker's agent_id")
+            return
+        self.stopped_agents.add(agent_id)
+        for pc in list(self.pending.values()):
+            if pc.agent_id == agent_id and not pc.future.done():
+                pc.future.set_result(("deny", "worker_stopped"))
+        await self.emit("message.system", {"subtype": "worker_stop_requested",
+                                           "data": {"agent_id": agent_id}})
 
-    def _write_files(self, prompt: Optional[str] = None) -> None:
-        try:
-            files.write_mcp_config(self.config)
-            text = prompt if prompt is not None else (self.info.system_prompt if self.info else "")
-            if text:
-                files.write_system_prompt(self.config, text)
-        except OSError as exc:
-            log.warning("could not write ~/.aida files: %s", exc)
+    # --- the Claude Code process --------------------------------------------------------
 
     def options(self) -> ClaudeAgentOptions:
         info = self.info
-        assert info is not None
         env = dict(info.env)
         env.update({
             "CLAUDE_CONFIG_DIR": self.config.claude_config_dir,
@@ -436,6 +434,13 @@ class Agentd:
             # aida-hook tells web sessions from terminal ones with it.
             "AIDA_SESSION_MODE": "web",
         })
+        # A new session gets its own id; a copy also loads the conversation it
+        # copies (resume + fork_session); a resumed one only names its own.
+        resume, session_id, fork = None, info.session_id, False
+        if info.resume:
+            resume, session_id = info.session_id, None
+        elif info.fork_from:
+            resume, fork = info.fork_from, True
         return ClaudeAgentOptions(
             cli_path=self.config.cli_path,
             cwd=self.config.workspace,
@@ -446,6 +451,8 @@ class Agentd:
             permission_mode="default",
             can_use_tool=self.can_use_tool,
             hooks={"PreToolUse": [
+                # Every tool: a worker the operator stopped may do nothing more.
+                HookMatcher(matcher=None, hooks=[self.refuse_stopped]),
                 # Claude Code runs read-only commands (ls, cat...) without asking:
                 # "ask" makes every Bash call reach can_use_tool, and AIDA.
                 HookMatcher(matcher="Bash", hooks=[self.force_ask]),
@@ -455,8 +462,9 @@ class Agentd:
             agents=workers.definitions(info.agents),
             env=env,
             model=info.model,
-            resume=info.session_id if info.resume else None,
-            session_id=None if info.resume else info.session_id,
+            resume=resume,
+            session_id=session_id,
+            fork_session=fork,
             max_turns=info.max_turns,
             disallowed_tools=["WebSearch"],
             stderr=self._on_stderr,
@@ -469,7 +477,7 @@ class Agentd:
         through a fresh file. Not ~/.aida/system-prompt.md: the agent may edit
         that one (it is the terminal's copy).
         """
-        prompt = self.info.system_prompt if self.info else ""
+        prompt = self.info.system_prompt
         if len(prompt.encode("utf-8")) <= MAX_PROMPT_ARG:
             return prompt
         directory = self.config.aida_dir / "run"
@@ -493,9 +501,9 @@ class Agentd:
             await self.error("cli_start_failed", f"{type(exc).__name__}: {exc}{self._stderr_tail()}")
             await self.set_state("error", {"code": "cli_start_failed"})
             return False
-        # A resumed session continues; a new one is resumed from now on.
-        assert self.info is not None
+        # A resumed session continues; a new one (or a copy) is resumed from now on.
         self.info.resume = True
+        self.info.fork_from = None
         return True
 
     async def _send_prompt(self, text: str) -> None:
@@ -521,7 +529,7 @@ class Agentd:
                 log.info("interrupt before closing failed: %s", exc)
         self._deny_all(reason)
         await live.close()
-        self.workers.clear()
+        self.workers.clear(self.session_id)
         self.interrupting = False
 
     async def _on_live_exit(self, live: LiveClient, error: Optional[BaseException]) -> None:
@@ -529,7 +537,7 @@ class Agentd:
             return  # closed on purpose
         self.live = None
         self._deny_all("session_error")
-        self.workers.clear()
+        self.workers.clear(self.session_id)
         message = f"{type(error).__name__}: {error}" if error else "Claude Code exited"
         await self.error("cli_exited", message + self._stderr_tail())
         await self.set_state("error", {"code": "cli_exited"})
@@ -550,11 +558,11 @@ class Agentd:
             data = message.data or {}
             version = data.get("claude_code_version")
             if isinstance(version, str):
-                self.claude_code_version = version
+                self.agentd.claude_code_version = version
             new_id = data.get("session_id")
-            if isinstance(new_id, str) and self.info is not None and new_id != self.info.session_id:
-                log.info("Claude Code reports session %s (was %s)", new_id, self.info.session_id)
-                self.info.session_id = new_id
+            if valid_session_id(new_id) and new_id != self.session_id:
+                log.info("Claude Code reports session %s (was %s)", new_id, self.session_id)
+                self.agentd.rename(self, new_id)
         self.workers.observe(message)
         for kind, data in translate(message):
             await self.emit(kind, data)
@@ -584,13 +592,20 @@ class Agentd:
         self.interrupting = False
         self.budget_hit = False
         # Workers run in the foreground (background ones are refused), so none
-        # outlives the turn: every slot is free again.
-        self.workers.clear()
+        # outlives the turn: every slot of this session is free again.
+        self.workers.clear(self.session_id)
         # Checks still waiting are not refused here: a background subagent
         # (Agent tool) keeps running, and asking, after the main turn ends.
         await self.set_state(state, detail)
 
     # --- approvals ----------------------------------------------------------------------
+
+    async def refuse_stopped(self, hook_input: Any, tool_use_id: Optional[str], context: Any) -> dict:
+        """PreToolUse on every tool: nothing more for a worker the operator stopped."""
+        agent_id = hook_input.get("agent_id") if isinstance(hook_input, dict) else None
+        if isinstance(agent_id, str) and agent_id in self.stopped_agents:
+            return _deny(DENY_MESSAGES["worker_stopped"])
+        return {}
 
     async def force_ask(self, hook_input: Any, tool_use_id: Optional[str], context: Any) -> dict:
         return {"hookSpecificOutput": {
@@ -605,21 +620,17 @@ class Agentd:
         tool_input = hook_input.get("tool_input")
         tool_input = tool_input if isinstance(tool_input, dict) else {}
         use_id = tool_use_id or hook_input.get("tool_use_id")
-        info = self.info
-        reason = self.workers.check(use_id, tool_input,
-                                    info.max_workers if info else None,
-                                    info.agents.keys() if info else ())
+        reason = self.workers.check(use_id, tool_input, self.info.max_workers,
+                                    self.info.agents.keys(), owner=self.session_id)
         if reason is None:
             return {}
         log.info("worker launch refused: %s", reason)
-        return {"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": reason,
-        }}
+        return _deny(reason)
 
     async def can_use_tool(self, tool_name: str, tool_input: dict,
                            context: ToolPermissionContext):
+        if context.agent_id and context.agent_id in self.stopped_agents:
+            return PermissionResultDeny(message=DENY_MESSAGES["worker_stopped"])
         if tool_name == policy.BASH:
             return await self.check_bash(tool_input or {}, context)
         decision = policy.decide(tool_name, tool_input or {}, self.config.workspace,
@@ -648,7 +659,8 @@ class Agentd:
         now = loop.time()
         pc = PendingCheck(check_id=check_id, future=loop.create_future(), envelope=env,
                           created=now, deadline=now + self.approval_timeout() + self.config.approval_grace,
-                          tool_use_id=context.tool_use_id, command=command)
+                          tool_use_id=context.tool_use_id, command=command,
+                          agent_id=context.agent_id or None)
         self.pending[check_id] = pc
         try:
             # Not kept in the replay buffer: resend() sends it again while it waits.
@@ -710,6 +722,159 @@ class Agentd:
             if not pc.future.done():
                 pc.future.set_result(("deny", reason))
 
+
+class Agentd:
+    """The daemon: the backend channel and the sessions it runs."""
+
+    # Commands for an existing session: the Session method that runs each.
+    COMMANDS = {
+        "session.message": "_message",
+        "session.interrupt": "_interrupt",
+        "session.set_model": "_set_model",
+        "session.set_approval_mode": "_set_approval_mode",
+        "session.stop": "_stop",
+        "terminal.handoff": "_handoff",
+        "terminal.release": "_release",
+        "worker.stop": "_stop_worker",
+    }
+
+    def __init__(self, config: Config):
+        self.config = config
+        self.sessions: Dict[str, Session] = {}
+        # One cap for the container: every session's workers count against it.
+        self.workers = workers.WorkerLimiter()
+        self.claude_code_version: Optional[str] = None
+        self._seq = itertools.count(1)
+        self._tasks: set = set()
+        self.channel = Channel(config, self.handle, self.hello, self.resend)
+
+    # --- sessions -----------------------------------------------------------------
+
+    def latest(self) -> Optional[Session]:
+        return max(self.sessions.values(), key=lambda s: s.seq, default=None)
+
+    def session(self, session_id: Optional[str]) -> Optional[Session]:
+        """The session a message names; the latest one when it names none."""
+        if session_id is None:
+            return self.latest()
+        return self.sessions.get(session_id)
+
+    def add(self, session_id: str) -> Session:
+        session = self.sessions.get(session_id)
+        if session is None:
+            info = SessionInfo(session_id=session_id, resume=False, model=None,
+                               approval_mode="settings", system_prompt="", env={})
+            session = self.sessions[session_id] = Session(self, info, next(self._seq))
+            self._prune(keep=session)
+        else:
+            session.seq = next(self._seq)  # the latest again
+        return session
+
+    def rename(self, session: Session, new_id: str) -> None:
+        if self.sessions.get(session.session_id) is session:
+            del self.sessions[session.session_id]
+        session.info.session_id = new_id
+        self.sessions[new_id] = session
+
+    def _prune(self, keep: Session) -> None:
+        extra = len(self.sessions) - KEPT_SESSIONS
+        if extra <= 0:
+            return
+        idle = sorted((s for s in self.sessions.values() if s is not keep and not s.running),
+                      key=lambda s: s.seq)
+        for session in idle[:extra]:
+            del self.sessions[session.session_id]
+
+    def write_files(self, prompt: Optional[str] = None) -> None:
+        """The MCP config, and the terminal's copy of the system prompt."""
+        try:
+            files.write_mcp_config(self.config)
+            if prompt:
+                files.write_system_prompt(self.config, prompt)
+        except OSError as exc:
+            log.warning("could not write ~/.aida files: %s", exc)
+
+    # --- channel callbacks ------------------------------------------------------
+
+    @property
+    def session_id(self) -> Optional[str]:
+        latest = self.latest()
+        return latest.session_id if latest else None
+
+    def hello(self) -> dict:
+        data: dict = {
+            "agentd_version": AGENTD_VERSION,
+            "sdk_version": getattr(claude_agent_sdk, "__version__", None),
+            "claude_code_version": self.claude_code_version,
+            "sessions": [s.summary() for s in sorted(self.sessions.values(), key=lambda s: s.seq)],
+        }
+        # The latest session alone, as backends that know one session read it.
+        latest = self.latest()
+        data["state"] = latest.state if latest else "idle"
+        if latest is not None:
+            data["session_id"] = latest.session_id
+            data["model"] = latest.info.model
+            data["approval_mode"] = latest.info.approval_mode
+            data["live"] = bool(latest.live and latest.live.alive)
+            if latest.detail:
+                data["detail"] = latest.detail
+        return data
+
+    def resend(self) -> List[dict]:
+        """Tool checks still waiting: sent again after each reconnection."""
+        return [pc.envelope for s in self.sessions.values() for pc in s.pending.values()
+                if not pc.future.done()]
+
+    def _by_check(self, check_id: Any) -> Optional[Session]:
+        for session in self.sessions.values():
+            if check_id in session.pending:
+                return session
+        return None
+
+    async def handle(self, env: dict) -> None:
+        kind, data = env["type"], env.get("data") or {}
+        session_id = env.get("session_id") if valid_session_id(env.get("session_id")) else None
+        if kind == "tool.decision":
+            session = self._by_check(data.get("check_id"))
+            if session is None:
+                log.info("decision for a check that is no longer waiting")
+            else:
+                session._decide(data)
+        elif kind == "tool.pending":
+            session = self._by_check(data.get("check_id"))
+            if session is not None:
+                await session._mark_pending(data)
+        elif kind == "session.start":
+            named = data.get("session_id")
+            target = named if valid_session_id(named) else session_id or str(uuid.uuid4())
+            session = self.add(target)
+            self.spawn(session.op(session._start, data))
+        elif kind in self.COMMANDS:
+            if kind == "terminal.handoff" and session_id is not None:
+                # `aida run` may take a session this daemon never ran.
+                session = self.add(session_id)
+            else:
+                session = self.session(session_id)
+            if session is None:
+                if kind == "session.message":
+                    await self.channel.emit("error", {
+                        "code": "no_session",
+                        "message": "no session to send the message to: start one first"},
+                        session_id)
+                else:
+                    log.info("%s for an unknown session", kind)
+                return
+            self.spawn(session.op(getattr(session, self.COMMANDS[kind]), data))
+        elif kind == "welcome":
+            pass
+        else:
+            log.info("ignored a message of unknown type %r", kind)
+
+    def spawn(self, coro) -> None:
+        task = asyncio.ensure_future(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
     # --- life cycle ----------------------------------------------------------------------
 
     async def detect_version(self) -> None:
@@ -727,8 +892,9 @@ class Agentd:
             log.info("could not read the Claude Code version: %s", exc)
 
     async def shutdown(self) -> None:
-        async with self._ops:
-            await self._close_live("session_stopped")
+        for session in list(self.sessions.values()):
+            async with session._ops:
+                await session._close_live("session_stopped")
         await self.channel.close()
 
 

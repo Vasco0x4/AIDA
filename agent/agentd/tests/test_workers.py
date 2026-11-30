@@ -4,7 +4,7 @@ from claude_agent_sdk import AgentDefinition, SystemMessage, ToolResultBlock, Us
 
 from aida_agentd import workers
 from aida_agentd.config import Config
-from aida_agentd.session import Agentd, SessionInfo
+from aida_agentd.session import Agentd, Session, SessionInfo
 
 WORKER = {"description": "One mission of the assessment", "prompt": "You are an AIDA worker."}
 
@@ -65,7 +65,7 @@ def test_the_cap_refuses_one_more():
     assert launch(limiter, "t1", "API api1.lab") is None
     assert launch(limiter, "t2", "Auth flow app.lab") is None
     refused = launch(limiter, "t3")
-    assert refused.startswith("AIDA: 2 workers are already running (limit 2")
+    assert refused.startswith("AIDA: 2 workers are already running on this assessment (limit 2")
     assert "API api1.lab" in refused and "Auth flow app.lab" in refused
     assert len(limiter) == 2
     limiter.finish("t1")
@@ -114,18 +114,19 @@ def agent(tmp_path):
     config = Config(backend_url="http://aida-backend:8000", agent_key="aida_sk_test", assessment_id="7",
                     workspace=str(workspace), home=tmp_path / "home",
                     claude_config_dir=str(tmp_path / "home" / ".claude"), cli_path="/usr/bin/claude")
-    a = Agentd(config)
-    a.info = SessionInfo(session_id="s-1", resume=False, model="m", approval_mode="settings",
-                         system_prompt="lead", env={},
-                         agents=workers.clean_agents({"aida-worker": WORKER}), max_workers=1)
-    return a
+    daemon = Agentd(config)
+    session = daemon.add("s-1")
+    session.info = SessionInfo(session_id="s-1", resume=False, model="m", approval_mode="settings",
+                               system_prompt="lead", env={},
+                               agents=workers.clean_agents({"aida-worker": WORKER}), max_workers=1)
+    return session
 
 
 def test_options_carry_the_workers_and_the_cap_hook(agent):
     opts = agent.options()
     assert set(opts.agents) == {"aida-worker"}
     matchers = [m.matcher for m in opts.hooks["PreToolUse"]]
-    assert matchers == ["Bash", "^(Task|Agent)$"]
+    assert matchers == [None, "Bash", "^(Task|Agent)$"]
     agent.info.agents = {}
     assert agent.options().agents is None
 
@@ -141,7 +142,7 @@ async def test_limit_workers_hook(agent):
     assert out["permissionDecision"] == "deny" and "limit 1" in out["permissionDecisionReason"]
     # The end of the turn frees every slot (workers run in the foreground).
     from claude_agent_sdk import ResultMessage
-    agent.channel = type("C", (), {"emit": staticmethod(lambda *a, **k: _noop())})()
+    agent.agentd.channel = type("C", (), {"emit": staticmethod(lambda *a, **k: _noop())})()
     await agent._on_result(ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1,
                                          is_error=False, num_turns=1, session_id="s-1"))
     assert await agent.limit_workers(hook_input("t3"), "t3", None) == {}
@@ -154,8 +155,8 @@ async def _noop():
 async def test_start_reads_agents_and_max_workers(agent, monkeypatch):
     async def no_live(self):
         return False
-    monkeypatch.setattr(Agentd, "_open_live", no_live)
-    agent.channel = type("C", (), {"emit": staticmethod(lambda *a, **k: _noop())})()
+    monkeypatch.setattr(Session, "_open_live", no_live)
+    agent.agentd.channel = type("C", (), {"emit": staticmethod(lambda *a, **k: _noop())})()
     agent.state = "idle"
     await agent._start({"prompt": "go", "agents": {"aida-worker": WORKER, "BAD": WORKER},
                         "max_workers": 4})
