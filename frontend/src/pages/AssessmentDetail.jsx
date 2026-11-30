@@ -460,7 +460,7 @@ const AssessmentDetail = () => {
     <div className="min-w-0 flex-1">
     <div className="max-w-7xl mx-auto p-6 space-y-4">
       {/* Header compact */}
-      <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-700 pb-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 dark:border-neutral-700 pb-4">
         <div className="flex items-center gap-3">
           <Link
             to="/assessments"
@@ -512,7 +512,7 @@ const AssessmentDetail = () => {
             </div>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => setShowImportModal(true)}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-neutral-700 dark:text-neutral-300 bg-neutral-50 dark:bg-neutral-700/50 border border-neutral-200 dark:border-neutral-600 hover:bg-neutral-100 dark:hover:bg-neutral-700 hover:border-neutral-300 dark:hover:border-neutral-500 rounded-md transition-colors"

@@ -155,9 +155,9 @@ const NewSessionDialog = ({
               id="new-session-approvals"
               value={approval}
               onChange={(e) => setApproval(e.target.value)}
-              className="w-full rounded-md border border-neutral-300 bg-white px-2 py-1.5 text-xs text-neutral-900 dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100 sm:w-72"
+              className="w-full rounded-md border border-neutral-300 bg-white px-2 py-1.5 text-xs text-neutral-900 dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100 sm:w-80"
             >
-              <option value="settings">Command settings (as on the Commands page)</option>
+              <option value="settings">Command settings (Commands page)</option>
               <option value="ask_all">Ask for everything</option>
             </select>
           </div>
