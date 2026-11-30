@@ -25,6 +25,7 @@ AGENTS_DIR = Path(__file__).resolve().parents[2] / "prompts" / "agents"
 WORKER = "aida-worker"
 DEFAULT_MAX_WORKERS = 3
 MIN_MAX_WORKERS, MAX_MAX_WORKERS = 1, 10
+DEFAULT_MAX_SESSIONS, MAX_MAX_SESSIONS = 2, 5
 
 
 def _front_matter(text: str) -> Tuple[Dict[str, str], str]:
@@ -72,6 +73,14 @@ def definitions() -> Dict[str, dict]:
         if parsed:
             agents[parsed[0]] = parsed[1]
     return agents
+
+
+def max_sessions(db: Session) -> int:
+    """How many sessions of an assessment may run at once (Settings > AI)."""
+    value = getattr(get_settings(db), "max_sessions", None)
+    if not isinstance(value, int):
+        return DEFAULT_MAX_SESSIONS
+    return max(1, min(value, MAX_MAX_SESSIONS))
 
 
 def max_workers(db: Session) -> int:

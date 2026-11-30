@@ -9,7 +9,7 @@ from claude_agent_sdk import (
 
 from aida_agentd import protocol
 from aida_agentd.config import Config
-from aida_agentd.session import Agentd, SessionInfo, _clean_env
+from aida_agentd.session import Agentd, Session, SessionInfo, _clean_env
 
 
 class FakeChannel:
@@ -38,13 +38,14 @@ def agent(tmp_path):
                     workspace=str(workspace), home=tmp_path / "home",
                     claude_config_dir=str(tmp_path / "home" / ".claude"), cli_path="/usr/bin/claude",
                     approval_grace=0.2)
-    a = Agentd(config)
-    a.channel = FakeChannel()
-    a.info = SessionInfo(session_id="s-1", resume=False, model="claude-sonnet-5-5",
-                         approval_mode="settings", system_prompt="You are AIDA.",
-                         env={"ANTHROPIC_AUTH_TOKEN": "aida_gw_x", "ANTHROPIC_API_KEY": ""})
-    a.state = "running"
-    return a
+    daemon = Agentd(config)
+    daemon.channel = FakeChannel()
+    session = daemon.add("s-1")
+    session.info = SessionInfo(session_id="s-1", resume=False, model="claude-sonnet-5-5",
+                               approval_mode="settings", system_prompt="You are AIDA.",
+                               env={"ANTHROPIC_AUTH_TOKEN": "aida_gw_x", "ANTHROPIC_API_KEY": ""})
+    session.state = "running"
+    return session
 
 
 def ctx():
@@ -65,7 +66,7 @@ async def test_bash_waits_for_the_backend(agent):
     assert check["session_id"] == "s-1"
     assert check["data"]["tool"] == "Bash" and check["data"]["input"] == {"command": "id"}
     assert check["data"]["tool_use_id"] == "toolu_1"
-    await agent.handle({"type": "tool.decision", "data": {"check_id": check["data"]["check_id"],
+    await agent.agentd.handle({"type": "tool.decision", "data": {"check_id": check["data"]["check_id"],
                                                           "decision": "allow"}})
     assert isinstance(await task, PermissionResultAllow)
     assert agent.state == "running"
@@ -75,7 +76,7 @@ async def test_bash_waits_for_the_backend(agent):
 async def test_human_approval_states_and_reason(agent):
     task = asyncio.ensure_future(agent.can_use_tool("Bash", {"command": "rm -rf x"}, ctx()))
     check_id = (await _check_sent(agent))["data"]["check_id"]
-    await agent.handle({"type": "tool.pending", "data": {"check_id": check_id, "pending_command_id": 9,
+    await agent.agentd.handle({"type": "tool.pending", "data": {"check_id": check_id, "pending_command_id": 9,
                                                          "timeout_seconds": 5}})
     waiting = agent.channel.of("state")[-1]["data"]
     assert waiting["state"] == "waiting_approval"
@@ -84,8 +85,8 @@ async def test_human_approval_states_and_reason(agent):
     await asyncio.sleep(0.6)
     assert not task.done()
     # A resend after a reconnection carries the waiting check.
-    assert [e["data"]["check_id"] for e in agent.resend()] == [check_id]
-    await agent.handle({"type": "tool.decision", "data": {"check_id": check_id, "decision": "deny",
+    assert [e["data"]["check_id"] for e in agent.agentd.resend()] == [check_id]
+    await agent.agentd.handle({"type": "tool.decision", "data": {"check_id": check_id, "decision": "deny",
                                                           "reason": "out of scope"}})
     result = await task
     assert isinstance(result, PermissionResultDeny)
@@ -118,7 +119,7 @@ async def test_local_tools_skip_the_backend(agent):
 
 
 async def test_force_ask_hook():
-    out = await Agentd.force_ask(None, {"tool_name": "Bash"}, "toolu_1", {"signal": None})
+    out = await Session.force_ask(None, {"tool_name": "Bash"}, "toolu_1", {"signal": None})
     assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
     assert out["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
 
@@ -139,7 +140,8 @@ def test_options(agent):
     assert opts.env["AIDA_SESSION_MODE"] == "web"
     assert opts.system_prompt == "You are AIDA."
     assert "WebSearch" in opts.disallowed_tools
-    assert opts.hooks["PreToolUse"][0].matcher == "Bash"
+    assert [m.matcher for m in opts.hooks["PreToolUse"]] == [None, "Bash", "^(Task|Agent)$"]
+    assert opts.fork_session is False
     agent.info.resume = True
     opts = agent.options()
     assert opts.resume == "s-1" and opts.session_id is None
@@ -177,17 +179,20 @@ async def test_states_after_a_result(agent, message, flags, state):
 
 
 async def test_commands_without_a_session(agent):
-    agent.info = None
-    await agent._message({"text": "hi"})
-    assert agent.channel.of("error")[-1]["data"]["code"] == "no_session"
+    await agent.agentd.handle({"type": "session.message", "session_id": "s-unknown",
+                               "data": {"text": "hi"}})
+    error = agent.channel.of("error")[-1]
+    assert error["data"]["code"] == "no_session" and error["session_id"] == "s-unknown"
     agent.state = "held_by_terminal"
     await agent._start({"prompt": "go"})
     assert agent.channel.of("error")[-1]["data"]["code"] == "session_busy"
 
 
 async def test_hello_and_clean_env(agent):
-    hello = agent.hello()
+    hello = agent.agentd.hello()
     assert hello["state"] == "running" and hello["session_id"] == "s-1"
+    assert hello["sessions"] == [{"session_id": "s-1", "state": "running", "live": False,
+                                  "model": "claude-sonnet-5-5", "approval_mode": "settings"}]
     assert hello["agentd_version"] and "sdk_version" in hello
     assert "env" not in hello  # never the token
     assert _clean_env({"A": "1", "B_2": 3, "bad-name": "x", "C": None, 5: "y"}) == {"A": "1", "B_2": "3"}

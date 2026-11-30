@@ -11,7 +11,7 @@ from config import settings as app_settings
 from database import SessionLocal
 from models.agent import AgentSession
 from models.llm import LlmAssessmentPolicy
-from services.llm.policy import find_active_token
+from services.llm.policy import find_active_token, get_settings
 
 
 @pytest.fixture
@@ -31,6 +31,12 @@ def quick_connect(monkeypatch):
 def token_active(token: str) -> bool:
     with SessionLocal() as db:
         return find_active_token(db, token) is not None
+
+
+def cap(db, sessions: int) -> None:
+    """Settings > AI: how many sessions of an assessment may run at once."""
+    get_settings(db).max_sessions = sessions
+    db.commit()
 
 
 def url(assessment, path="session"):
@@ -125,10 +131,16 @@ async def test_start_sends_the_session_to_agentd(backend, setup, db):
         ("starting", "claude-sonnet-5-5", "ask_all", 40)
     assert db.get(LlmAssessmentPolicy, assessment.id).budget_usd == 5
 
-    # While it runs, another start is refused.
+    # While it runs, a new session past Settings > AI's max_sessions is refused,
+    # and so is resuming the running one.
     await fake.send("state", {"state": "running"}, sid)
     await asyncio.sleep(0.3)
+    cap(db, 1)
     r = await start(console, assessment)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "too_many_sessions"
+    assert [s["id"] for s in r.json()["detail"]["active"]] == [sid]
+    assert r.json()["detail"]["max_sessions"] == 1
+    r = await start(console, assessment, resume=True, session_id=sid)
     assert r.status_code == 409 and r.json()["detail"]["code"] == "session_busy"
 
     # A message during the run goes to the live session.
@@ -192,9 +204,9 @@ async def test_resume_and_a_new_session(backend, setup, db):
     assert second != first
     msg = await fake.recv("session.start")
     assert (msg["data"]["session_id"], msg["data"]["resume"]) == (second, False)
+    # The first session is left as it was: sessions live side by side.
     db.expire_all()
-    assert db.get(AgentSession, first).state == "ended"
-    assert db.get(AgentSession, first).detail == {"reason": "replaced"}
+    assert db.get(AgentSession, first).state == "idle"
     await fake.close()
     await console.close()
 
@@ -250,8 +262,9 @@ async def test_terminal_takes_and_gives_back_the_session(backend, setup, db):
 
     status = (await console.client.get(url(assessment))).json()
     assert status["session"]["state"] == "held_by_terminal"
+    cap(db, 1)  # the session the terminal holds counts as running
     r = await start(console, assessment)
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "session_busy"
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "too_many_sessions"
     r = await console.client.post(url(assessment, "session/message"), json={"text": "x"})
     assert r.status_code == 409
     r = await console.client.delete(url(assessment))
@@ -349,7 +362,7 @@ async def test_resume_a_chosen_earlier_session(backend, setup, make, db):
     assert (msg["data"]["session_id"], msg["data"]["resume"]) == (first, True)
     assert r.json()["session"]["id"] == first
     db.expire_all()
-    assert db.get(AgentSession, second).state == "ended"
+    assert db.get(AgentSession, second).state == "idle"  # untouched
 
     other = make.assessment()
     db.add(AgentSession(id="not-yours", assessment_id=other.id, state="idle"))

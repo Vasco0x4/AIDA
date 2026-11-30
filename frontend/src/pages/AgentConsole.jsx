@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import apiClient from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import { DEMO_AVAILABLE, useAgentConsole } from '../hooks/useAgentConsole';
@@ -59,16 +59,20 @@ const when = (at) => {
 };
 
 /**
- * The agent console of an assessment (/assessments/:id/agent): the thread of
- * the agent's session, approvals in the thread, the message box, and the
- * rail (model, approvals, budget, activity, container, earlier sessions).
+ * The agent console of an assessment, full screen (/assessments/:id/agent,
+ * ?session=<id> for one session of several): the thread of the session,
+ * approvals in the thread, the message box, and the rail (model, approvals,
+ * budget, activity, container, earlier sessions). The assessment page has
+ * the same agent in its panel (⌘J).
  *
  * Dev builds: ?demo=1 | live | done plays recorded events instead of the API.
  */
 const AgentConsole = () => {
   const { id } = useParams();
   const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
   const demoParam = searchParams.get('demo');
+  const followParam = searchParams.get('session');
   const demo = DEMO_AVAILABLE && demoParam ? DEMO_MODES[demoParam] || 'paused' : null;
   const { user } = useAuth();
   const agent = useAgentConsole(id, { demo, actor: user?.username || 'admin' });
@@ -127,7 +131,11 @@ const AgentConsole = () => {
   }, [terminalOpen]);
 
   const sessions = useMemo(() => listSessions(events), [events]);
-  const currentId = status?.session?.id || latestSessionId(events);
+  // The session followed: ?session=, else the status's (the latest).
+  const currentId = followParam || status?.session?.id || latestSessionId(events);
+  const followed = (status?.sessions || []).find((x) => x.id === currentId)
+    || (status?.session?.id === currentId ? status.session : null);
+  const followedStatus = followed ? { ...status, session: followed } : status;
   const viewingId = viewing && sessions.some((s) => s.id === viewing) ? viewing : currentId;
   const viewingEarlier = Boolean(viewingId && currentId && viewingId !== currentId);
   const items = useMemo(() => buildThread(events, viewingId ?? undefined), [events, viewingId]);
@@ -135,11 +143,11 @@ const AgentConsole = () => {
   const allCalls = useMemo(() => flattenCalls(buildThread(events)), [events]);
   const approvals = useMemo(() => matchApprovals(allCalls, pending), [allCalls, pending]);
   const waitingApproval = pending.some((p) => p.status === 'pending' && (p.phase === 'agent' || [...approvals.byTool.values()].includes(p)));
-  const state = effectiveAgentState({ statusAvailable, status, waitingApproval });
+  const state = effectiveAgentState({ statusAvailable, status: followedStatus, waitingApproval });
   const stats = useMemo(() => sessionStats(events, viewingId ?? undefined), [events, viewingId]);
   // The lead's workers (one per mission): live from the events, cost and
   // waiting commands from the backend (latest session only).
-  const statusWorkers = status?.workers;
+  const statusWorkers = followed?.workers || status?.workers;
   const workers = useMemo(() => {
     const fromEvents = workersFromEvents(events, viewingId ?? undefined);
     return viewingEarlier ? fromEvents : mergeWorkers(fromEvents, statusWorkers);
@@ -152,13 +160,13 @@ const AgentConsole = () => {
   const comp = composerMode({ state, viewingId, currentId, budget: status?.budget });
 
   const allowed = policy?.allowed_models || [];
-  const sessionLive = Boolean(status?.session) && !['ended', 'error'].includes(status.session.state) && state !== 'unavailable';
+  const sessionLive = Boolean(followed) && !['ended', 'error'].includes(followed.state) && state !== 'unavailable';
   // A new start only proposes a model the assessment allows now: the provider
   // (and so the list) may have changed since the last session.
   const allowedOr = (m) => (m && (!allowed.length || allowed.includes(m)) ? m : null);
-  const model = sessionLive ? status.session.model
-    : (allowedOr(draftModel) || allowedOr(status?.session?.model) || allowedOr(policy?.agent_model) || allowed[0] || '');
-  const approvalMode = sessionLive ? (status.session.approval_mode || 'settings') : draftApproval;
+  const model = sessionLive ? followed.model
+    : (allowedOr(draftModel) || allowedOr(followed?.model) || allowedOr(policy?.agent_model) || allowed[0] || '');
+  const approvalMode = sessionLive ? (followed.approval_mode || 'settings') : draftApproval;
   const viewedSession = sessions.find((s) => s.id === viewingId);
 
   const run = async (name, fn) => {
@@ -180,7 +188,7 @@ const AgentConsole = () => {
       return;
     }
     try {
-      await agent.updateSession({ model: m });
+      await (currentId ? agent.patchSession(currentId, { model: m }) : agent.updateSession({ model: m }));
     } catch (e) {
       setModelError(e.message);
     }
@@ -191,18 +199,20 @@ const AgentConsole = () => {
       setDraftApproval(mode);
       return;
     }
-    run('approval', () => agent.updateSession({ approval_mode: mode }));
+    run('approval', () => (currentId ? agent.patchSession(currentId, { approval_mode: mode }) : agent.updateSession({ approval_mode: mode })));
   };
 
   const onSend = async (text, mode) => {
     const opts = { model: model || undefined, approvalMode };
     if (mode === 'message') {
-      await agent.send(text, { mode: 'message' });
+      await agent.send(text, { mode: 'message', sessionId: currentId });
       return;
     }
-    await agent.send(text, { mode, sessionId: mode === 'resume' ? comp.sessionId : null, ...opts });
+    const sid = await agent.send(text, { mode, sessionId: mode === 'resume' ? comp.sessionId : null, ...opts });
     setViewing(null);
     setNewSession(false);
+    // A new session sits next to the others: follow it.
+    if (mode === 'start' && sid) navigate({ search: `?session=${encodeURIComponent(sid)}` });
   };
 
   // From the Agents list: bring the worker's thread into view, briefly outlined.
@@ -220,7 +230,7 @@ const AgentConsole = () => {
       return;
     }
     setConfirmStop(false);
-    run('stop', agent.stop);
+    run('stop', () => agent.stopSession(currentId));
   };
 
   if (assessmentMissing) {
@@ -324,11 +334,11 @@ const AgentConsole = () => {
 
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {state === 'held_by_terminal' && (
-            <button type="button" onClick={() => run('takeback', agent.releaseTerminal)} disabled={busyAction !== null} className={NEUTRAL_BUTTON}>
+            <button type="button" onClick={() => run('takeback', () => agent.releaseSessionTerminal(currentId))} disabled={busyAction !== null} className={NEUTRAL_BUTTON}>
               <RotateCcw className="w-3.5 h-3.5" aria-hidden />{busyAction === 'takeback' ? 'Taking back…' : 'Take back'}
             </button>
           )}
-          <button type="button" onClick={() => run('interrupt', agent.interrupt)} disabled={!isActiveState(state) || busyAction !== null} className={NEUTRAL_BUTTON} title="Stop the current step; the session stays open for your next message">
+          <button type="button" onClick={() => run('interrupt', () => agent.interruptSession(currentId))} disabled={!isActiveState(state) || busyAction !== null} className={NEUTRAL_BUTTON} title="Stop the current step; the session stays open for your next message">
             <Pause className="w-3.5 h-3.5" aria-hidden />{busyAction === 'interrupt' ? 'Interrupting…' : 'Interrupt'}
           </button>
           <button
@@ -375,7 +385,7 @@ const AgentConsole = () => {
             assessmentId={id}
             approvals={viewingEarlier ? { byTool: approvals.byTool, unmatched: [] } : approvals}
             approvalContext={{
-              approvalMode: status?.session?.approval_mode,
+              approvalMode: followed?.approval_mode,
               executionMode: commandSettings?.execution_mode,
               timeoutSeconds: commandSettings?.timeout_seconds,
             }}

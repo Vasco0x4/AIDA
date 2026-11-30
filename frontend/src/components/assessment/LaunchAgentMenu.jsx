@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Bot, Play } from '../icons';
+import { Bot, Play, Terminal } from '../icons';
 import { useHostLaunch } from '../../hooks/useHostLaunch';
 import TerminalLaunch, { CommandLine } from '../agent/TerminalLaunch';
 
@@ -15,7 +15,7 @@ import TerminalLaunch, { CommandLine } from '../agent/TerminalLaunch';
  *    command is shown to copy when it can't;
  *  - legacy: an AI CLI installed on this machine (`aida --assessment`).
  */
-const LaunchAgentMenu = ({ assessmentId, assessmentName }) => {
+const LaunchAgentMenu = ({ assessmentId, assessmentName, onOpenPanel = null }) => {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
   const host = useHostLaunch(assessmentName, open);
@@ -45,16 +45,29 @@ const LaunchAgentMenu = ({ assessmentId, assessmentName }) => {
 
   return (
     <div className="relative" ref={ref}>
-      <button
-        onClick={toggle}
-        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-primary-600 hover:bg-primary-700 border border-primary-600 rounded-md transition-colors"
-        title="Run an agent on this assessment, inside its own container"
-        aria-haspopup="dialog"
-        aria-expanded={open}
-      >
-        <Play className="w-3.5 h-3.5" />
-        <span>Launch agent</span>
-      </button>
+      {onOpenPanel ? (
+        <button
+          onClick={toggle}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-neutral-700 dark:text-neutral-300 bg-neutral-50 dark:bg-neutral-700/50 border border-neutral-200 dark:border-neutral-600 hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-md transition-colors"
+          title="Run the agent in a terminal, or an AI CLI of this machine"
+          aria-haspopup="dialog"
+          aria-expanded={open}
+        >
+          <Terminal className="w-3.5 h-3.5" />
+          <span>Terminal</span>
+        </button>
+      ) : (
+        <button
+          onClick={toggle}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-primary-600 hover:bg-primary-700 border border-primary-600 rounded-md transition-colors"
+          title="Run an agent on this assessment, inside its own container"
+          aria-haspopup="dialog"
+          aria-expanded={open}
+        >
+          <Play className="w-3.5 h-3.5" />
+          <span>Launch agent</span>
+        </button>
+      )}
 
       {open && (
         <div role="dialog" aria-label="Launch agent" className="absolute right-0 top-full mt-2 w-96 bg-white dark:bg-neutral-800 rounded-lg shadow-xl border border-neutral-200 dark:border-neutral-700 p-4 z-50">
@@ -63,7 +76,25 @@ const LaunchAgentMenu = ({ assessmentId, assessmentName }) => {
             The agent runs inside this assessment&apos;s own container and only sees this assessment.
           </p>
 
-          {assessmentId && (
+          {assessmentId && onOpenPanel && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenPanel();
+                }}
+                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-primary-600 hover:bg-primary-700 text-white rounded-lg text-sm font-medium transition-colors"
+              >
+                <Bot className="w-4 h-4" />
+                Open the agent panel
+              </button>
+              <p className="mt-1.5 text-[11px] leading-snug text-neutral-500 dark:text-neutral-400">
+                Beside this page (⌘J), or <Link to={`/assessments/${assessmentId}/agent`} onClick={() => setOpen(false)} className="text-primary-700 hover:underline dark:text-primary-400">full screen</Link>. Several sessions may run at once.
+              </p>
+            </>
+          )}
+          {assessmentId && !onOpenPanel && (
             <>
               <Link
                 to={`/assessments/${assessmentId}/agent`}

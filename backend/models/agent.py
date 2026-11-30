@@ -13,7 +13,7 @@ Agent sessions run by aida-agentd in an assessment's agent container.
 New tables are created by Base.metadata.create_all() (see database.init_db).
 """
 from sqlalchemy import (
-    BigInteger, Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint,
+    BigInteger, Boolean, Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql import func
@@ -40,6 +40,13 @@ class AgentSession(Base):
         Integer, ForeignKey("llm_gateway_tokens.id", ondelete="SET NULL"), nullable=True
     )
     created_by_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    # Several sessions per assessment: a name, a kind (pentest: a lead that
+    # launches workers; free: a plain conversation), the session it started
+    # as a copy of, and when it was archived (hidden from the lists).
+    title = Column(String(200), nullable=True)
+    kind = Column(String(20), nullable=False, default="pentest", server_default="pentest")
+    forked_from = Column(String(64), nullable=True)
+    archived_at = Column(DateTime(timezone=True), nullable=True)
     started_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     ended_at = Column(DateTime(timezone=True), nullable=True)
@@ -103,6 +110,8 @@ class AgentWorker(Base):
     agent_id = Column(String(64), nullable=False)
     tool_use_id = Column(String(64), nullable=True)  # the lead's Agent/Task call
     mission = Column(Text, nullable=False, default="")  # the launch's description
+    # Claude Code runs it in the background: the lead's turn may end before it.
+    background = Column(Boolean, nullable=False, default=False, server_default="false")
     status = Column(String(16), nullable=False, default="running")  # running | completed | failed | stopped
     activity = Column(Text, nullable=True)  # what it is doing now (task_progress)
     last_tool = Column(String(128), nullable=True)

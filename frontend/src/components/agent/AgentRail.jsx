@@ -72,6 +72,7 @@ const LEAD_STATE = {
 const WorkerRow = ({ worker, onFocus }) => {
   const s = WORKER_STATE[worker.status] || WORKER_STATE.running;
   const metrics = [
+    worker.context ? `ctx ${Math.round(worker.context.percent)}%` : null,
     worker.toolUses ? `${worker.toolUses} tool${worker.toolUses === 1 ? '' : 's'}` : null,
     worker.commands ? `${worker.commands} cmd${worker.commands === 1 ? '' : 's'}` : null,
     worker.findings ? `${worker.findings} finding${worker.findings === 1 ? '' : 's'}` : null,
@@ -111,7 +112,7 @@ const WorkerRow = ({ worker, onFocus }) => {
  * The agents of the session: the lead, then one line per worker it launched
  * (one per mission: an API, a host, the authentication flow...).
  */
-const AgentsSection = ({ lead, workers, maxWorkers, onFocusWorker, budget, policy }) => {
+export const AgentsSection = ({ lead, workers, maxWorkers, onFocusWorker, budget, policy, showBudget = true }) => {
   const running = workers.filter((w) => w.status === 'running').length;
   return (
     <Section title="Agents" icon={GitFork} aside={maxWorkers ? `${running}/${maxWorkers} in parallel` : null}>
@@ -131,9 +132,11 @@ const AgentsSection = ({ lead, workers, maxWorkers, onFocusWorker, budget, polic
           The lead launches one worker per mission (an API, a host, the authentication flow…) and runs them in parallel.
         </p>
       )}
-      <div className="mt-2.5 px-2">
-        <BudgetBar budget={budget} policy={policy} />
-      </div>
+      {showBudget && (
+        <div className="mt-2.5 px-2">
+          <BudgetBar budget={budget} policy={policy} />
+        </div>
+      )}
     </Section>
   );
 };

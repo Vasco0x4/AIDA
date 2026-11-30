@@ -83,6 +83,25 @@ def test_agent_mode_runs_aida_run(url, launched):
     assert shlex.split(run) == [str(helper.AIDA_ROOT / "aida"), "run", "Target Corp"]
 
 
+def test_agent_mode_continues_a_given_session(url, launched):
+    sid = "3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f"
+    status, _ = post(url, {"assessment_name": "Target Corp", "mode": "agent", "session_id": sid})
+    assert status == 200
+    assert shlex.split(launched[0].split(" && ")[1])[1:] == ["run", "Target Corp", "--session", sid]
+
+
+@pytest.mark.parametrize("body", [
+    {"mode": "agent", "session_id": "x; id"},
+    {"mode": "agent", "session_id": "--new"},
+    {"mode": "agent", "session_id": "a" * 65},
+    {"mode": "agent", "session_id": 7},
+    {"mode": "cli", "session_id": "abc"},
+])
+def test_bad_session_ids_are_refused(url, launched, body):
+    assert post(url, {"assessment_name": "target", **body})[0] == 400
+    assert launched == []
+
+
 def test_default_mode_runs_the_host_cli(url, launched):
     assert post(url, {"assessment_name": "target"})[0] == 200
     assert shlex.split(launched[0].split(" && ")[1])[1:] == ["--assessment", "target"]

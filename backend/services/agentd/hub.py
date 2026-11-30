@@ -39,7 +39,7 @@ def envelope(type_: str, data: Optional[dict] = None, session_id: Optional[str] 
 
 @dataclass
 class LiveState:
-    """What aida-agentd last said about its session."""
+    """What aida-agentd last said about one of its sessions."""
     state: str = "idle"
     session_id: Optional[str] = None
     detail: Optional[dict] = None
@@ -83,7 +83,8 @@ class AgentdHub:
     def __init__(self):
         self._connections: Dict[int, Connection] = {}
         self._waiters: Dict[int, asyncio.Event] = {}
-        self.live: Dict[int, LiveState] = {}
+        # assessment id -> session id -> what aida-agentd last said of it
+        self.live: Dict[int, Dict[str, LiveState]] = {}
 
     def get(self, assessment_id: int) -> Optional[Connection]:
         conn = self._connections.get(assessment_id)
@@ -92,8 +93,25 @@ class AgentdHub:
     def is_connected(self, assessment_id: int) -> bool:
         return self.get(assessment_id) is not None
 
-    def live_state(self, assessment_id: int) -> Optional[LiveState]:
-        return self.live.get(assessment_id) if self.is_connected(assessment_id) else None
+    def live_sessions(self, assessment_id: int) -> Dict[str, LiveState]:
+        """The sessions aida-agentd reported, while it is connected."""
+        if not self.is_connected(assessment_id):
+            return {}
+        return self.live.get(assessment_id, {})
+
+    def live_state(self, assessment_id: int, session_id: Optional[str]) -> Optional[LiveState]:
+        if not session_id:
+            return None
+        return self.live_sessions(assessment_id).get(session_id)
+
+    def set_live(self, assessment_id: int, session_id: str, **fields) -> LiveState:
+        sessions = self.live.setdefault(assessment_id, {})
+        live = sessions.get(session_id)
+        if live is None:
+            live = sessions[session_id] = LiveState(session_id=session_id)
+        for name, value in fields.items():
+            setattr(live, name, value)
+        return live
 
     def _event(self, assessment_id: int) -> asyncio.Event:
         event = self._waiters.get(assessment_id)

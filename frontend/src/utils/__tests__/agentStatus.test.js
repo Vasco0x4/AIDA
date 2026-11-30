@@ -2,7 +2,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { agentStateInfo, canStop, composerMode, effectiveAgentState, isActiveState } from '../agentStatus.js';
+import {
+  agentStateInfo, canStop, composerMode, defaultSessionId, effectiveAgentState, isActiveState, sessionState, takesAPlace,
+} from '../agentStatus.js';
 
 const status = (state, extra = {}) => ({ session: { id: 's1', state, model: 'm', approval_mode: 'settings' }, ...extra });
 
@@ -44,4 +46,30 @@ test('composerMode follows the session state', () => {
   assert.equal(composerMode({ state: 'unavailable' }).reason, 'unavailable');
   assert.equal(composerMode({ state: 'idle', budget: { spent_usd: 5.01, cap_usd: 5 } }).reason, 'budget');
   assert.equal(composerMode({ state: 'budget_reached' }).reason, 'budget');
+});
+
+test('one session of several: its state, waiting included', () => {
+  assert.equal(sessionState(null), 'none');
+  assert.equal(sessionState({ state: 'running' }), 'running');
+  assert.equal(sessionState({ state: 'running', numbers: { waiting_approval: 1 } }), 'waiting_approval');
+  assert.equal(sessionState({ state: 'starting' }, { waitingApproval: true }), 'waiting_approval');
+  assert.equal(sessionState({ state: 'idle', numbers: { waiting_approval: 2 } }), 'idle');
+});
+
+test('the sessions that take a place, and the one followed by default', () => {
+  assert.equal(takesAPlace('running'), true);
+  assert.equal(takesAPlace('held_by_terminal'), true);
+  assert.equal(takesAPlace('idle'), false);
+  assert.equal(takesAPlace('ended'), false);
+  const latestFirst = [
+    { id: 'new-idle', state: 'idle' },
+    { id: 'busy', state: 'running' },
+    { id: 'asks', state: 'running', numbers: { waiting_approval: 1 } },
+    { id: 'old', state: 'ended' },
+  ];
+  assert.equal(defaultSessionId(latestFirst), 'asks');
+  assert.equal(defaultSessionId(latestFirst.filter((x) => x.id !== 'asks')), 'busy');
+  assert.equal(defaultSessionId([{ id: 'a', state: 'idle' }, { id: 'b', state: 'ended' }]), 'a');
+  assert.equal(defaultSessionId([]), null);
+  assert.equal(defaultSessionId(undefined), null);
 });

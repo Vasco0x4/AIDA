@@ -10,7 +10,13 @@
  * Approvals are the assessment's pending_commands, decided with the existing
  * /api/pending-commands/{id}/approve|reject routes.
  *
+ * Several sessions may run on an assessment: the events of all of them are
+ * loaded; the page picks the session it follows, and the actions that take
+ * a session id go to /agent/sessions/{sid}/... (without one, the latest).
+ *
  * With `demo` (dev builds only) a simulated engine plays recorded events.
+ * With `enabled: false` nothing loads (the assessment page mounts the hook
+ * before its agent panel or tab is opened).
  */
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { useWebSocket } from './useWebSocket';
@@ -101,6 +107,13 @@ function createApiEngine(assessmentId, actor) {
     },
 
     refreshPending: loadPending,
+    create: (body) => agentService.createAgentSession(assessmentId, body),
+    messageTo: (sid, text) => agentService.messageAgentSession(assessmentId, sid, text),
+    interruptOne: (sid) => agentService.interruptAgentSession(assessmentId, sid),
+    stopOne: (sid) => agentService.stopAgentSession(assessmentId, sid),
+    patchOne: (sid, body) => agentService.patchAgentSession(assessmentId, sid, body),
+    releaseOne: (sid) => agentService.releaseAgentSessionTerminal(assessmentId, sid),
+    stopWorker: (sid, agentId) => agentService.stopAgentWorker(assessmentId, sid, agentId),
     start: (body) => agentService.startSession(assessmentId, body),
     message: (text) => agentService.sendSessionMessage(assessmentId, text),
     interrupt: () => agentService.interruptSession(assessmentId),
@@ -132,13 +145,17 @@ const initialState = () => ({
   optimistic: [], // messages sent, not yet echoed as message.user
 });
 
-/** The newest `state` event of the status's session moves the pill (when agent_status lags). */
+/** The newest `state` events move the sessions' states (when agent_status lags). */
 function applyStateEvents(status, fresh) {
-  if (!status?.session) return status;
+  if (!status) return status;
   let next = status;
   for (const e of fresh) {
-    if (e.type === 'state' && e.data?.state && (!e.sessionId || e.sessionId === next.session.id)) {
+    if (e.type !== 'state' || !e.data?.state) continue;
+    if (next.session && (!e.sessionId || e.sessionId === next.session.id)) {
       next = { ...next, session: { ...next.session, state: e.data.state } };
+    }
+    if (e.sessionId && Array.isArray(next.sessions) && next.sessions.some((x) => x.id === e.sessionId)) {
+      next = { ...next, sessions: next.sessions.map((x) => (x.id === e.sessionId ? { ...x, state: e.data.state } : x)) };
     }
   }
   return next;
@@ -201,10 +218,14 @@ function reducer(state, action) {
   }
 }
 
-export function useAgentConsole(assessmentId, { demo = null, actor = 'admin' } = {}) {
+export function useAgentConsole(assessmentId, {
+  demo = null, actor = 'admin', enabled = true, socket = null,
+} = {}) {
   // The assessment socket is opened in demo mode too (hooks can't be
-  // conditional), but nothing listens to it then.
-  const { subscribe, isConnected, lastError, connect: reconnectSocket } = useWebSocket(assessmentId);
+  // conditional), but nothing listens to it then. `socket`: the page's own
+  // (useWebSocket of the same assessment), instead of a second one.
+  const own = useWebSocket(assessmentId, { enabled: !socket });
+  const { subscribe, isConnected, lastError, connect: reconnectSocket } = socket || own;
   const [state, dispatch] = useReducer(reducer, undefined, initialState);
   const engineRef = useRef(null);
   const stateRef = useRef(state);
@@ -270,6 +291,7 @@ export function useAgentConsole(assessmentId, { demo = null, actor = 'admin' } =
 
   // Load (and reload when the assessment or the demo mode changes).
   useEffect(() => {
+    if (!enabled) return undefined;
     let cancelled = false;
     let engine = null;
     let disconnect = null;
@@ -310,11 +332,11 @@ export function useAgentConsole(assessmentId, { demo = null, actor = 'admin' } =
       engine?.dispose();
       if (engineRef.current === engine) engineRef.current = null;
     };
-  }, [assessmentId, demo, useDemo, actor, ingest, resync]);
+  }, [assessmentId, demo, useDemo, actor, ingest, resync, enabled]);
 
   // Live updates over the assessment WebSocket.
   useEffect(() => {
-    if (useDemo) return undefined;
+    if (useDemo || !enabled) return undefined;
     const ours = (data, message) => {
       const owner = data?.assessment_id ?? message?.assessment_id;
       return owner === undefined || owner === null || Number(owner) === Number(assessmentId);
@@ -340,7 +362,7 @@ export function useAgentConsole(assessmentId, { demo = null, actor = 'admin' } =
       subscribe('command_settings_updated', (data) => dispatch({ type: 'commandSettings', settings: data })),
     ];
     return () => offs.forEach((off) => off());
-  }, [useDemo, subscribe, assessmentId, ingest, refreshPending]);
+  }, [useDemo, subscribe, assessmentId, ingest, refreshPending, enabled]);
 
   // Back online: read what was missed.
   useEffect(() => {
@@ -356,18 +378,42 @@ export function useAgentConsole(assessmentId, { demo = null, actor = 'admin' } =
 
   /**
    * Send what the composer holds.
-   *   mode "message": POST /session/message (during the run, or a new turn)
-   *   mode "start":   POST /session (a new session)
-   *   mode "resume":  POST /session with resume + session_id
+   *   mode "message": to the session (POST /sessions/{sid}/message: during the
+   *                   run, or a new turn, resuming it when it has no process);
+   *                   without a session id, POST /session/message (the latest)
+   *   mode "resume":  the same with a session id; without one, POST /session
+   *                   with resume
+   *   mode "start":   a new session next to the others (POST /sessions: kind,
+   *                   title, forkFrom to start as a copy of a conversation)
+   * Resolves to the id of the session the text went to, when known.
    */
-  const send = useCallback(async (text, { mode = 'message', sessionId = null, model, approvalMode } = {}) => {
+  const send = useCallback(async (text, {
+    mode = 'message', sessionId = null, model, approvalMode, kind, title, forkFrom,
+  } = {}) => {
     const engine = engineRef.current;
     if (!engine) throw new Error('The console is not ready yet.');
-    const entry = { id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, text, at: new Date().toISOString(), afterId: lastIdRef.current, status: 'sending', mode };
+    const entry = {
+      id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, text, at: new Date().toISOString(),
+      afterId: lastIdRef.current, status: 'sending', mode, sessionId: mode === 'start' ? null : sessionId,
+    };
     dispatch({ type: 'optimistic', entry });
     try {
-      if (mode === 'message') {
+      let target = sessionId;
+      if ((mode === 'message' || mode === 'resume') && sessionId && engine.messageTo) {
+        applyStatus(await engine.messageTo(sessionId, text));
+      } else if (mode === 'message') {
         await engine.message(text);
+      } else if (mode === 'start' && engine.create) {
+        const body = { prompt: text };
+        if (model) body.model = model;
+        if (approvalMode) body.approval_mode = approvalMode;
+        if (kind) body.kind = kind;
+        if (title) body.title = title;
+        if (forkFrom) body.fork_from = forkFrom;
+        const res = await engine.create(body);
+        applyStatus(res);
+        target = res?.session?.id || null;
+        dispatch({ type: 'optimistic-update', id: entry.id, patch: { sessionId: target } });
       } else {
         const body = { prompt: text };
         if (model) body.model = model;
@@ -376,9 +422,12 @@ export function useAgentConsole(assessmentId, { demo = null, actor = 'admin' } =
           body.resume = true;
           if (sessionId) body.session_id = sessionId;
         }
-        applyStatus(await engine.start(body));
+        const res = await engine.start(body);
+        applyStatus(res);
+        target = res?.session?.id || target;
       }
       dispatch({ type: 'optimistic-update', id: entry.id, patch: { status: 'sent' } });
+      return target;
     } catch (error) {
       dispatch({ type: 'optimistic-dismiss', id: entry.id });
       throw new Error(agentService.agentErrorMessage(error));
@@ -397,6 +446,12 @@ export function useAgentConsole(assessmentId, { demo = null, actor = 'admin' } =
 
   const interrupt = useCallback(async () => applyStatus(await call('interrupt')), [call, applyStatus]);
   const stop = useCallback(async () => applyStatus(await call('stop')), [call, applyStatus]);
+  // One session of several (its id); the latest without one.
+  const interruptSession = useCallback(async (sid) => applyStatus(await call(sid && engineRef.current?.interruptOne ? 'interruptOne' : 'interrupt', sid)), [call, applyStatus]);
+  const stopSession = useCallback(async (sid) => applyStatus(await call(sid && engineRef.current?.stopOne ? 'stopOne' : 'stop', sid)), [call, applyStatus]);
+  const patchSession = useCallback(async (sid, body) => applyStatus(await call('patchOne', sid, body)), [call, applyStatus]);
+  const releaseSessionTerminal = useCallback(async (sid) => applyStatus(await call(sid && engineRef.current?.releaseOne ? 'releaseOne' : 'releaseTerminal', sid)), [call, applyStatus]);
+  const stopWorker = useCallback(async (sid, agentId) => applyStatus(await call('stopWorker', sid, agentId)), [call, applyStatus]);
   const releaseTerminal = useCallback(async () => applyStatus(await call('releaseTerminal')), [call, applyStatus]);
   const updateSession = useCallback(async (body) => applyStatus(await call('patch', body)), [call, applyStatus]);
   const recreateContainer = useCallback(async () => {
@@ -443,6 +498,11 @@ export function useAgentConsole(assessmentId, { demo = null, actor = 'admin' } =
     send,
     interrupt,
     stop,
+    interruptSession,
+    stopSession,
+    patchSession,
+    releaseSessionTerminal,
+    stopWorker,
     releaseTerminal,
     updateSession,
     recreateContainer,

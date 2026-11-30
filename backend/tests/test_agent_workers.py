@@ -251,6 +251,52 @@ async def test_a_worker_closes_by_its_launch_and_at_the_turns_end(backend, setup
     await console.close()
 
 
+ASYNC_ACK = ("Async agent launched successfully. (This tool result is internal metadata.)\n"
+             "agentId: b1 (internal ID)\nThe agent is working in the background.")
+
+
+async def test_a_background_worker_outlives_the_leads_turn(backend, setup, db):
+    admin, assessment, key = setup
+    console = Console(backend, admin)
+    await console.watch(assessment.id)
+    fake = FakeAgentd(backend, key)
+    await fake.connect()
+    sid = str(uuid.uuid4())
+    await fake.send("state", {"state": "running"}, sid)
+    await console.event("agent_status")
+    for tid, call_id, mission in [("b1", "call-b1", "Sweep"), ("b2", "call-b2", "Enum")]:
+        await fake.send("message.system", task("task_started", tid, tool_use_id=call_id,
+                                               description=mission, task_type="local_agent"), sid)
+        await console.event("agent_event")
+        # Claude Code runs it in the background: the launch answers at once.
+        await fake.send("message.tool_result", {"tool_use_id": call_id, "is_error": False,
+                                                "content": [{"type": "text", "text": ASYNC_ACK}]}, sid)
+        await console.event("agent_event")
+
+    def worker(status, mission):
+        return next((w for w in status["data"]["workers"] if w["mission"] == mission), {})
+
+    # The lead's turn ends while they work: they keep running.
+    await fake.send("state", {"state": "idle"}, sid)
+    status = await console.event("agent_status", where=lambda e: e["data"]["session"]
+                                 and e["data"]["session"]["state"] == "idle")
+    assert worker(status, "Sweep")["status"] == "running" and worker(status, "Sweep")["background"]
+    # One ends with its task_notification.
+    await fake.send("message.system", task("task_notification", "b1", tool_use_id="call-b1",
+                                           status="completed", summary="40 categories done"), sid)
+    status = await console.event("agent_status",
+                                 where=lambda e: worker(e, "Sweep").get("status") == "completed")
+    assert worker(status, "Enum")["status"] == "running"
+    # The session ends: the other one stops with it.
+    await fake.send("state", {"state": "ended", "detail": {"reason": "stopped"}}, sid)
+    await console.event("agent_status", where=lambda e: worker(e, "Enum").get("status") == "stopped")
+    db.expire_all()
+    rows = {r.mission: (r.status, r.background) for r in db.query(AgentWorker).filter(AgentWorker.session_id == sid)}
+    assert rows == {"Sweep": ("completed", True), "Enum": ("stopped", True)}
+    await fake.close()
+    await console.close()
+
+
 async def test_a_worker_starting_or_ending_relays_the_status(backend, setup):
     admin, assessment, key = setup
     console = Console(backend, admin)

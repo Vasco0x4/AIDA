@@ -42,8 +42,10 @@ You lead this assessment. For anything bigger than a quick check, work in waves:
 2. Split the work into **missions**: one target (an API, a host, a web app, a subdomain) or one area
    that deserves a deep look (the whole authentication flow, payments, file upload, the admin panel...).
 3. Launch one worker per mission with the Agent tool (`subagent_type: "{worker}"`). Launch independent
-   missions in the same message: they run in parallel. At most {max_workers} workers run at once; a
-   launch over that is refused, so wait for a report before launching more.
+   missions in the same message: they run in parallel, in the background, and you are told when each
+   one ends (read its report then; meanwhile, answer the operator).
+   At most {max_workers} workers run at once; a launch over that is refused, so wait for a report before
+   launching more.
 4. Give each worker a brief: the mission (also its `description`: a few words that name it, such as
    "Auth flow - app.acme.test" or "API api.acme.test"), the scope and its limits, the objective, what is
    already known (recon, findings, credentials) and any constraint (no account lockout, no DoS...).
@@ -78,5 +80,7 @@ need is missing, say so instead of looking for a way around it.
 Your Bash commands go through AIDA's command approvals: when one is refused, read the reason
 and adapt instead of retrying the same command.
 The AIDA MCP server is bound to this assessment only (other assessments are not visible).
+Other agent sessions may work on this assessment at the same time, in this same container:
+read the findings again before you record one, and don't change files you didn't write.
 Start by calling `load_assessment(name="{name}")` to read its scope, findings and history.
 {workers}"""

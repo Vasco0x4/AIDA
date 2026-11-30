@@ -4,7 +4,8 @@ AIDA Host Helper — small local HTTP helper running on the host (not Docker).
 
 Provides three actions to the AIDA frontend:
   POST /open    {path}                    → open a folder in the host file explorer
-  POST /launch  {assessment_name, mode}   → open a terminal running, for mode
+  POST /launch  {assessment_name, mode,   → open a terminal running, for mode
+                 session_id?}
                                             "agent": aida run <name> (Claude Code
                                             in the assessment's container), for
                                             "cli" (default): aida --assessment <name>
@@ -100,6 +101,9 @@ TOKEN = load_token()
 # Conservative — matches assessment names that the backend already accepts.
 ASSESSMENT_NAME_RE = re.compile(r"^[A-Za-z0-9 _\-.]{1,128}$")
 
+# A web console session to continue in the terminal (`aida run --session`).
+SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
+
 # What /launch can run, by mode: argv after the `aida` command.
 LAUNCH_MODES = {
     "agent": lambda name: ["run", name],            # Claude Code in the assessment's container
@@ -128,16 +132,20 @@ def _path_under_allowed_root(path: Path) -> bool:
     return False
 
 
-def build_launch_command(assessment_name: str, mode: str) -> Optional[str]:
+def build_launch_command(assessment_name: str, mode: str,
+                         session_id: Optional[str] = None) -> Optional[str]:
     """Shell command the new terminal runs, or None if `aida` is missing.
 
-    Callers validate ``assessment_name`` (ASSESSMENT_NAME_RE) and ``mode``
-    (LAUNCH_MODES) first; every argument is shlex-quoted on top of that.
+    Callers validate ``assessment_name`` (ASSESSMENT_NAME_RE), ``mode``
+    (LAUNCH_MODES) and ``session_id`` (SESSION_ID_RE, agent mode only) first;
+    every argument is shlex-quoted on top of that.
     """
     aida = AIDA_ROOT / "aida"
     if not aida.exists():
         return None
     argv = [str(aida), *LAUNCH_MODES[mode](assessment_name)]
+    if session_id and mode == "agent":
+        argv += ["--session", session_id]
     return f"cd {shlex.quote(str(AIDA_ROOT))} && " + " ".join(shlex.quote(a) for a in argv)
 
 
@@ -291,8 +299,17 @@ class HelperHandler(http.server.BaseHTTPRequestHandler):
                 origin=origin,
             )
             return
+        session_id = body.get("session_id")
+        if session_id is not None and (mode != "agent" or not isinstance(session_id, str)
+                                       or not SESSION_ID_RE.fullmatch(session_id)):
+            self.send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "Invalid session_id (agent mode only; letters, digits and dashes)"},
+                origin=origin,
+            )
+            return
 
-        full_cmd = build_launch_command(assessment_name, mode)
+        full_cmd = build_launch_command(assessment_name, mode, session_id)
         if full_cmd is None:
             self.send_json(HTTPStatus.NOT_FOUND, {"error": "aida command not found"}, origin=origin)
             return

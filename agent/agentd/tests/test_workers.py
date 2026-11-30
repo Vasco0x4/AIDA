@@ -4,7 +4,7 @@ from claude_agent_sdk import AgentDefinition, SystemMessage, ToolResultBlock, Us
 
 from aida_agentd import workers
 from aida_agentd.config import Config
-from aida_agentd.session import Agentd, SessionInfo
+from aida_agentd.session import Agentd, Session, SessionInfo
 
 WORKER = {"description": "One mission of the assessment", "prompt": "You are an AIDA worker."}
 
@@ -65,7 +65,7 @@ def test_the_cap_refuses_one_more():
     assert launch(limiter, "t1", "API api1.lab") is None
     assert launch(limiter, "t2", "Auth flow app.lab") is None
     refused = launch(limiter, "t3")
-    assert refused.startswith("AIDA: 2 workers are already running (limit 2")
+    assert refused.startswith("AIDA: 2 workers are already running on this assessment (limit 2")
     assert "API api1.lab" in refused and "Auth flow app.lab" in refused
     assert len(limiter) == 2
     limiter.finish("t1")
@@ -78,8 +78,8 @@ def test_no_cap_and_other_rules():
         assert launch(limiter, f"t{i}", max_workers=None) is None
     other = limiter.check("x", {"subagent_type": "general-purpose"}, 3, ["aida-worker"])
     assert "subagent_type aida-worker" in other
-    background = launch(workers.WorkerLimiter(), "b", run_in_background=True)
-    assert "background workers are not available" in background
+    # A background launch is counted like any other (Claude Code may run any worker there).
+    assert launch(workers.WorkerLimiter(), "b", run_in_background=True) is None
     # No definitions from the backend (older backend): any sub-agent, still capped.
     old = workers.WorkerLimiter()
     assert old.check("y", {"subagent_type": "general-purpose"}, 1, []) is None
@@ -107,6 +107,52 @@ def test_observe_frees_a_slot():
     assert len(limiter) == 0
 
 
+ASYNC_ACK = ("Async agent launched successfully. (This tool result is internal metadata.)\n"
+             "agentId: a123 (internal ID)\nThe agent is working in the background.")
+
+
+def test_a_background_worker_keeps_its_slot_until_it_ends():
+    limiter = workers.WorkerLimiter()
+    launch(limiter, "bg", max_workers=1)
+    # The launch returns at once: the worker goes on in the background.
+    limiter.observe(UserMessage(content=[ToolResultBlock(tool_use_id="bg", content=ASYNC_ACK)]))
+    assert set(limiter.running) == {"bg"} and limiter.background == {"bg"}
+    assert launch(limiter, "next", max_workers=1) is not None  # still counted
+    # The lead's turn ends: the background worker keeps its slot.
+    limiter.clear("s-1", keep_background=True)
+    limiter.clear(None, keep_background=True)
+    assert set(limiter.running) == {"bg"}
+    # Its end comes as a task_notification.
+    limiter.observe(SystemMessage(subtype="task_notification",
+                                  data={"status": "completed", "tool_use_id": "bg"}))
+    assert len(limiter) == 0 and limiter.background == set()
+
+
+def test_async_acks_are_recognised():
+    assert workers.is_async_launch(ASYNC_ACK)
+    assert workers.is_async_launch([{"type": "text", "text": ASYNC_ACK}])
+    assert not workers.is_async_launch("## Report\nThe API has an IDOR on /api/users/{id}.")
+    assert not workers.is_async_launch(None)
+    # A foreground report frees the slot; an error result too, even if it quotes the marker.
+    limiter = workers.WorkerLimiter()
+    launch(limiter, "fg")
+    launch(limiter, "err")
+    limiter.observe(UserMessage(content=[
+        ToolResultBlock(tool_use_id="fg", content="Report: nothing found"),
+        ToolResultBlock(tool_use_id="err", content=ASYNC_ACK, is_error=True),
+    ]))
+    assert len(limiter) == 0
+
+
+def test_clear_all_frees_background_workers_too():
+    limiter = workers.WorkerLimiter()
+    limiter.check("a", {"subagent_type": "aida-worker"}, None, ["aida-worker"], owner="s-1")
+    limiter.check("b", {"subagent_type": "aida-worker"}, None, ["aida-worker"], owner="s-2")
+    limiter.observe(UserMessage(content=[ToolResultBlock(tool_use_id="a", content=ASYNC_ACK)]))
+    limiter.clear("s-1")  # the session closed: everything of it goes
+    assert set(limiter.running) == {"b"}
+
+
 @pytest.fixture
 def agent(tmp_path):
     workspace = tmp_path / "workspace"
@@ -114,18 +160,19 @@ def agent(tmp_path):
     config = Config(backend_url="http://aida-backend:8000", agent_key="aida_sk_test", assessment_id="7",
                     workspace=str(workspace), home=tmp_path / "home",
                     claude_config_dir=str(tmp_path / "home" / ".claude"), cli_path="/usr/bin/claude")
-    a = Agentd(config)
-    a.info = SessionInfo(session_id="s-1", resume=False, model="m", approval_mode="settings",
-                         system_prompt="lead", env={},
-                         agents=workers.clean_agents({"aida-worker": WORKER}), max_workers=1)
-    return a
+    daemon = Agentd(config)
+    session = daemon.add("s-1")
+    session.info = SessionInfo(session_id="s-1", resume=False, model="m", approval_mode="settings",
+                               system_prompt="lead", env={},
+                               agents=workers.clean_agents({"aida-worker": WORKER}), max_workers=1)
+    return session
 
 
 def test_options_carry_the_workers_and_the_cap_hook(agent):
     opts = agent.options()
     assert set(opts.agents) == {"aida-worker"}
     matchers = [m.matcher for m in opts.hooks["PreToolUse"]]
-    assert matchers == ["Bash", "^(Task|Agent)$"]
+    assert matchers == [None, "Bash", "^(Task|Agent)$"]
     agent.info.agents = {}
     assert agent.options().agents is None
 
@@ -141,7 +188,7 @@ async def test_limit_workers_hook(agent):
     assert out["permissionDecision"] == "deny" and "limit 1" in out["permissionDecisionReason"]
     # The end of the turn frees every slot (workers run in the foreground).
     from claude_agent_sdk import ResultMessage
-    agent.channel = type("C", (), {"emit": staticmethod(lambda *a, **k: _noop())})()
+    agent.agentd.channel = type("C", (), {"emit": staticmethod(lambda *a, **k: _noop())})()
     await agent._on_result(ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1,
                                          is_error=False, num_turns=1, session_id="s-1"))
     assert await agent.limit_workers(hook_input("t3"), "t3", None) == {}
@@ -154,8 +201,8 @@ async def _noop():
 async def test_start_reads_agents_and_max_workers(agent, monkeypatch):
     async def no_live(self):
         return False
-    monkeypatch.setattr(Agentd, "_open_live", no_live)
-    agent.channel = type("C", (), {"emit": staticmethod(lambda *a, **k: _noop())})()
+    monkeypatch.setattr(Session, "_open_live", no_live)
+    agent.agentd.channel = type("C", (), {"emit": staticmethod(lambda *a, **k: _noop())})()
     agent.state = "idle"
     await agent._start({"prompt": "go", "agents": {"aida-worker": WORKER, "BAD": WORKER},
                         "max_workers": 4})

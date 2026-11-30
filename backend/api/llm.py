@@ -68,6 +68,10 @@ class SettingsUpdate(BaseModel):
     default_budget_tokens: Optional[int] = Field(None, ge=0, le=10**12)
     # Workers a session's lead may run at once (services/agentd/agents.py).
     max_workers: Optional[int] = Field(None, ge=1, le=10)
+    # Sessions of an assessment running at once (services/agentd/sessions.py).
+    max_sessions: Optional[int] = Field(None, ge=1, le=5)
+    # The model's context window in tokens; 0 goes back to the known value.
+    context_window: Optional[int] = Field(None, ge=0, le=10_000_000)
 
 
 class TestRequest(BaseModel):
@@ -165,6 +169,8 @@ def _settings_view(db: Session) -> Dict[str, Any]:
         "default_budget_usd": float(settings.default_budget_usd),
         "default_budget_tokens": int(settings.default_budget_tokens),
         "max_workers": settings.max_workers if settings.max_workers is not None else 3,
+        "max_sessions": settings.max_sessions if settings.max_sessions is not None else 2,
+        "context_window": settings.context_window,
         "providers": [_provider_view(kind, rows.get(kind)) for kind in PRESETS],
     }
 
@@ -202,6 +208,10 @@ def update_settings(payload: SettingsUpdate, db: Session = Depends(get_db)):
         settings.default_budget_tokens = payload.default_budget_tokens
     if payload.max_workers is not None:
         settings.max_workers = payload.max_workers
+    if payload.max_sessions is not None:
+        settings.max_sessions = payload.max_sessions
+    if payload.context_window is not None:
+        settings.context_window = payload.context_window or None
     db.commit()
     return _settings_view(db)
 
