@@ -98,20 +98,19 @@ def session_env(choice: ModelChoice, token: str, model: Optional[str] = None) ->
 
 def issue_token(db: Session, assessment_id: int, name: str,
                 user_id: Optional[int]) -> Tuple[LlmGatewayToken, str]:
-    """Mint the session's token and revoke the assessment's others. Not committed."""
+    """Mint a session's token. Not committed.
+
+    The assessment's other tokens stay valid: several sessions may run at
+    once. The caller revokes the token this one replaces (the session's
+    previous start), and stopping a session revokes its own.
+    """
     full, prefix, hashed = mint_token()
     row = LlmGatewayToken(assessment_id=assessment_id, name=name[:100], token_prefix=prefix,
                           token_hash=hashed, created_by_user_id=user_id)
     db.add(row)
     db.flush()
-    now = datetime.now(timezone.utc)
-    revoked = (db.query(LlmGatewayToken)
-               .filter(LlmGatewayToken.assessment_id == assessment_id,
-                       LlmGatewayToken.revoked_at.is_(None),
-                       LlmGatewayToken.id != row.id)
-               .update({LlmGatewayToken.revoked_at: now}, synchronize_session=False))
     logger.info("Agent session gateway token minted", assessment_id=assessment_id,
-                token_id=row.id, revoked_others=revoked)
+                token_id=row.id)
     return row, full
 
 

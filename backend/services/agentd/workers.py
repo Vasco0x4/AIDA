@@ -19,6 +19,8 @@ from sqlalchemy.exc import IntegrityError
 from database import SessionLocal
 from models.agent import AgentToolCheck, AgentWorker
 from models.llm import LlmUsage
+from services.agentd import metrics
+from services.llm.policy import get_settings
 
 TASK_SUBTYPES = frozenset({"task_started", "task_progress", "task_notification", "task_updated"})
 # task_started.task_type of a sub-agent (Agent/Task tool). Other tasks
@@ -150,39 +152,45 @@ def _iso(value: Optional[datetime]) -> Optional[str]:
     return value.isoformat() if value else None
 
 
-def workers_view(db, assessment_id: int, session_id: str) -> List[dict]:
-    """The session's workers, oldest first, with their commands and their cost."""
+def workers_by_session(db, assessment_id: int, session_ids: List[str]) -> Dict[str, List[dict]]:
+    """Each session's workers, oldest first, with their commands, cost and context."""
+    ids = [sid for sid in session_ids if _id(sid)]
+    out: Dict[str, List[dict]] = {sid: [] for sid in ids}
+    if not ids:
+        return out
     rows = (db.query(AgentWorker)
             .filter(AgentWorker.assessment_id == assessment_id,
-                    AgentWorker.session_id == session_id)
+                    AgentWorker.session_id.in_(ids))
             .order_by(AgentWorker.started_at, AgentWorker.id)
             .all())
     if not rows:
-        return []
-    ids = [r.agent_id for r in rows]
+        return out
+    agents = [r.agent_id for r in rows]
     cost: Dict[str, Any] = {
         agent_id: (spent, calls)
         for agent_id, spent, calls in (
             db.query(LlmUsage.agent_id, func.coalesce(func.sum(LlmUsage.cost_usd), 0),
                      func.count(LlmUsage.id))
-            .filter(LlmUsage.assessment_id == assessment_id, LlmUsage.agent_id.in_(ids))
+            .filter(LlmUsage.assessment_id == assessment_id, LlmUsage.agent_id.in_(agents))
             .group_by(LlmUsage.agent_id)
             .all())
     }
-    commands: Dict[str, Any] = {
-        agent_id: (total, waiting)
-        for agent_id, total, waiting in (
-            db.query(AgentToolCheck.agent_id, func.count(AgentToolCheck.check_id),
+    commands: Dict[Any, Any] = {
+        (session_id, agent_id): (total, waiting)
+        for session_id, agent_id, total, waiting in (
+            db.query(AgentToolCheck.session_id, AgentToolCheck.agent_id,
+                     func.count(AgentToolCheck.check_id),
                      func.count(AgentToolCheck.check_id).filter(AgentToolCheck.decision.is_(None)))
-            .filter(AgentToolCheck.session_id == session_id, AgentToolCheck.agent_id.in_(ids))
-            .group_by(AgentToolCheck.agent_id)
+            .filter(AgentToolCheck.session_id.in_(ids), AgentToolCheck.agent_id.in_(agents))
+            .group_by(AgentToolCheck.session_id, AgentToolCheck.agent_id)
             .all())
     }
-    out = []
+    override = getattr(get_settings(db), "context_window", None)
+    contexts = metrics.latest_contexts(db, assessment_id, ids, override)
     for r in rows:
         spent, calls = cost.get(r.agent_id, (0, 0))
-        total, waiting = commands.get(r.agent_id, (0, 0))
-        out.append({
+        total, waiting = commands.get((r.session_id, r.agent_id), (0, 0))
+        out[r.session_id].append({
             "agent_id": r.agent_id,
             "tool_use_id": r.tool_use_id,
             "mission": r.mission,
@@ -197,10 +205,16 @@ def workers_view(db, assessment_id: int, session_id: str) -> List[dict]:
             "llm_calls": int(calls or 0),
             "commands": int(total or 0),
             "waiting_approval": int(waiting or 0),
+            "context": contexts.get((r.session_id, r.agent_id)),
             "started_at": _iso(r.started_at),
             "ended_at": _iso(r.ended_at),
         })
     return out
+
+
+def workers_view(db, assessment_id: int, session_id: str) -> List[dict]:
+    """The session's workers, oldest first, with their commands and their cost."""
+    return workers_by_session(db, assessment_id, [session_id]).get(session_id, [])
 
 
 def missions(db, assessment_id: int, agent_ids: List[str]) -> Dict[str, str]:

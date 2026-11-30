@@ -65,6 +65,11 @@ class LlmSettings(Base):
     default_budget_tokens = Column(BigInteger, nullable=False, default=20_000_000)
     # Workers a session's lead may run at once (services/agentd/agents.py).
     max_workers = Column(Integer, nullable=False, default=3, server_default="3")
+    # Sessions of an assessment running at once (services/agentd/sessions.py).
+    max_sessions = Column(Integer, nullable=False, default=2, server_default="2")
+    # The model's context window, in tokens; NULL: from the table of
+    # services/agentd/metrics.py.
+    context_window = Column(Integer, nullable=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 

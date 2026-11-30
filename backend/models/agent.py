@@ -40,6 +40,13 @@ class AgentSession(Base):
         Integer, ForeignKey("llm_gateway_tokens.id", ondelete="SET NULL"), nullable=True
     )
     created_by_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    # Several sessions per assessment: a name, a kind (pentest: a lead that
+    # launches workers; free: a plain conversation), the session it started
+    # as a copy of, and when it was archived (hidden from the lists).
+    title = Column(String(200), nullable=True)
+    kind = Column(String(20), nullable=False, default="pentest", server_default="pentest")
+    forked_from = Column(String(64), nullable=True)
+    archived_at = Column(DateTime(timezone=True), nullable=True)
     started_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     ended_at = Column(DateTime(timezone=True), nullable=True)

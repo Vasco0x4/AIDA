@@ -78,5 +78,7 @@ need is missing, say so instead of looking for a way around it.
 Your Bash commands go through AIDA's command approvals: when one is refused, read the reason
 and adapt instead of retrying the same command.
 The AIDA MCP server is bound to this assessment only (other assessments are not visible).
+Other agent sessions may work on this assessment at the same time, in this same container:
+read the findings again before you record one, and don't change files you didn't write.
 Start by calling `load_assessment(name="{name}")` to read its scope, findings and history.
 {workers}"""
