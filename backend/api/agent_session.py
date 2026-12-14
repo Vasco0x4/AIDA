@@ -8,6 +8,10 @@ give `aida run` what a session needs; nothing here drives Claude.
     GET    /sessions                  the sessions, the latest first
                                       (?archived=true: the archived ones)
     POST   /sessions                  open a new session for the terminal
+                                      ({title, model, context}: context is
+                                      the model's window for this launch,
+                                      "1m", "200k"..., else Settings > AI or
+                                      detected)
     PATCH  /sessions/{sid}            title, model (from its next run), archived
     POST   /sessions/{sid}/terminal   reopen it for the terminal: new gateway
                                       token, environment, system prompt, workers
@@ -19,7 +23,7 @@ give `aida run` what a session needs; nothing here drives Claude.
 Errors carry {"detail": {"code", "message"}}: not_found and no_session (404),
 invalid_model and invalid_request (422), llm_not_configured (503).
 """
-from typing import Optional
+from typing import Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -29,6 +33,7 @@ from auth import get_current_user
 from models.user import User
 from services.agentd import sessions
 from services.agentd.sessions import SessionError
+from services.llm import context
 
 router = APIRouter(prefix="/assessments/{assessment_id}/agent", tags=["agent"])
 # Not admin-only: `aida run --preprompt` fetches the prompt with the user's token.
@@ -40,10 +45,12 @@ MAX_TEXT = 200_000
 class SessionOpen(BaseModel):
     title: Optional[str] = Field(None, max_length=200)
     model: Optional[str] = Field(None, max_length=200)
+    context: Optional[Union[int, str]] = None
 
 
 class SessionReopen(BaseModel):
     model: Optional[str] = Field(None, max_length=200)
+    context: Optional[Union[int, str]] = None
 
 
 class SessionPatch(BaseModel):
@@ -60,6 +67,13 @@ class PromptRequest(BaseModel):
 def _error(exc: SessionError) -> HTTPException:
     return HTTPException(status_code=exc.status,
                          detail={"code": exc.code, "message": exc.message, **exc.extra})
+
+
+def _context(value) -> Optional[int]:
+    try:
+        return context.parse(value)
+    except ValueError as exc:
+        raise _error(SessionError(422, "invalid_request", str(exc)))
 
 
 async def _call(fn, *args, **kwargs):
@@ -79,7 +93,8 @@ async def open_session(assessment_id: int, payload: Optional[SessionOpen] = None
                        user: User = Depends(get_current_user)):
     payload = payload or SessionOpen()
     return await _call(sessions.open_for_terminal, assessment_id, user.id,
-                       model=payload.model, title=payload.title)
+                       model=payload.model, title=payload.title,
+                       context_window=_context(payload.context))
 
 
 @router.patch("/sessions/{session_id}")
@@ -92,8 +107,10 @@ async def patch_session(assessment_id: int, session_id: str, payload: SessionPat
 async def reopen_session(assessment_id: int, session_id: str,
                          payload: Optional[SessionReopen] = None,
                          user: User = Depends(get_current_user)):
+    payload = payload or SessionReopen()
     return await _call(sessions.open_for_terminal, assessment_id, user.id,
-                       session_id=session_id, model=payload.model if payload else None)
+                       session_id=session_id, model=payload.model,
+                       context_window=_context(payload.context))
 
 
 @router.delete("/sessions/{session_id}/terminal")

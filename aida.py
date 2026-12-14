@@ -1486,6 +1486,9 @@ def agent_cli():
 @click.option("--new", "new_session", is_flag=True, help="Start a new session")
 @click.option("--title", default=None, help="Name of the new session")
 @click.option("-m", "--model", default=None, help="Model to use (one the assessment allows)")
+@click.option("--context", "context_window", default=None, metavar="SIZE",
+              help="The model's context window for this launch: 1m, 200k, 400000... "
+                   "(default: Settings › AI, else detected from the model)")
 @click.option("--ask", is_flag=True,
               help="Keep Claude's permission prompts (by default Claude runs without them: "
                    "the container is its sandbox)")
@@ -1499,8 +1502,8 @@ def agent_cli():
               help="Build the aida-agent image from agent/Dockerfile instead of downloading it")
 @click.option("-y", "--yes", is_flag=True, hidden=True, help="No permission prompts (now the default)")
 @click.option("--continue", "resume", is_flag=True, hidden=True, help="Kept for old scripts")
-def agent_run(assessment, prompt, session_opt, new_session, title, model, ask, permission_mode,
-              preprompt, recreate, pull, rebuild, yes, resume):
+def agent_run(assessment, prompt, session_opt, new_session, title, model, context_window, ask,
+              permission_mode, preprompt, recreate, pull, rebuild, yes, resume):
     """Run Claude Code for ASSESSMENT in its own container, in a tmux session.
 
     Each session of the assessment has its own tmux session (aida-<id>):
@@ -1563,7 +1566,7 @@ def agent_run(assessment, prompt, session_opt, new_session, title, model, ask, p
 
     # 3. Already running in its tmux session: re-attach.
     if chosen and chosen["tmux"] in running:
-        if model or ask or permission_mode or prompt or preprompt:
+        if model or context_window or ask or permission_mode or prompt or preprompt:
             console.print("[yellow]⚠ This session is already running — options ignored. Quit Claude "
                           "in it, then `aida run` again to change them.[/yellow]")
         console.print(f"[dim]Re-attaching to {chosen['title'] or 'session'} "
@@ -1572,13 +1575,14 @@ def agent_run(assessment, prompt, session_opt, new_session, title, model, ask, p
         return
 
     # 4. Start it: a gateway token, its files, then Claude in a new tmux session.
+    options = {k: v for k, v in (("model", model), ("context", context_window)) if v}
     try:
         if chosen:
             opened = _agent_api("POST", backend_url, token, f"{base}/sessions/{chosen['id']}/terminal",
-                                body={"model": model} if model else None)
+                                body=options or None)
         else:
             opened = _agent_api("POST", backend_url, token, f"{base}/sessions",
-                                body={k: v for k, v in (("model", model), ("title", title)) if v})
+                                body={**options, **({"title": title} if title else {})})
     except AgentApiError as exc:
         _agent_api_failure(exc, assessment_name)
     session_id, tmux_name = opened["session_id"], opened["tmux"]
@@ -1608,8 +1612,19 @@ def agent_run(assessment, prompt, session_opt, new_session, title, model, ask, p
     console.print(f"[green]✓[/green] Claude started in [cyan]{container}[/cyan] "
                   f"[dim]({'resuming' if opened['resume'] else 'new'} session "
                   f"{opened.get('title') or ''} {session_id[:8]}, {opened['model']}, "
+                  f"{_context_label(opened)}, "
                   f"{'permission prompts on' if ask or permission_mode else 'no permission prompts'})[/dim]")
     _attach(container, tmux_name, session_id, backend_url, token, base, assessment_name)
+
+
+def _context_label(opened: dict) -> str:
+    """'1M context', '128K context (detected)'..."""
+    tokens = opened.get("context_window")
+    if not tokens:
+        return "context window unknown"
+    size = (f"{tokens // 1_000_000}M" if tokens % 1_000_000 == 0
+            else f"{tokens // 1000}K" if tokens % 1000 == 0 else f"{tokens:,}")
+    return f"{size} context" + (" (detected)" if opened.get("context_source") in ("family", "default") else "")
 
 
 def _attach(container: str, tmux_name: str, session_id: str, backend_url: str, token: str,

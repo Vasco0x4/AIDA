@@ -108,18 +108,19 @@ def _ensure_columns():
         "ALTER TABLE llm_settings ADD COLUMN IF NOT EXISTS max_workers INTEGER NOT NULL DEFAULT 3",
         # The worker (sub-agent) that ran a command
         "ALTER TABLE command_history ADD COLUMN IF NOT EXISTS agent_id VARCHAR(64)",
-        # Sessions of an assessment running at once (Settings > AI), and the
-        # model's context window when services/agentd/metrics.py doesn't know it
-        "ALTER TABLE llm_settings ADD COLUMN IF NOT EXISTS max_sessions INTEGER NOT NULL DEFAULT 2",
-        "ALTER TABLE llm_settings ADD COLUMN IF NOT EXISTS context_window INTEGER",
+        # The agent model's context window, set in Settings > AI (NULL: detected)
+        "ALTER TABLE llm_providers ADD COLUMN IF NOT EXISTS context_window INTEGER",
+        # No budget any more: the old NOT NULL columns, when they exist, must
+        # not refuse a new settings row (the columns are kept, unused).
+        "DO $$ BEGIN ALTER TABLE llm_settings ALTER COLUMN default_budget_usd DROP NOT NULL;"
+        " ALTER TABLE llm_settings ALTER COLUMN default_budget_tokens DROP NOT NULL;"
+        " EXCEPTION WHEN undefined_column THEN NULL; END $$",
         # Several sessions per assessment: a title, a kind, the session it
         # copies, and when it was archived
         "ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS title VARCHAR(200)",
         "ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS kind VARCHAR(20) NOT NULL DEFAULT 'pentest'",
         "ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS forked_from VARCHAR(64)",
         "ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ",
-        # A worker Claude Code runs in the background (it outlives the lead's turn)
-        "ALTER TABLE agent_workers ADD COLUMN IF NOT EXISTS background BOOLEAN NOT NULL DEFAULT FALSE",
     ]
     try:
         with engine.begin() as conn:

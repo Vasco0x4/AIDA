@@ -142,3 +142,26 @@ def test_llm_must_be_configured(make):
     assessment = make.assessment()
     r = call(admin, "POST", f"{base(assessment)}/sessions", json={})
     assert r.status_code == 503 and r.json()["detail"]["code"] == "llm_not_configured"
+
+
+def test_the_context_window_reaches_claude_code(setup, db, make):
+    admin, assessment = setup
+    data = call(admin, "POST", f"{base(assessment)}/sessions", json={}).json()
+    assert (data["context_window"], data["context_source"]) == (128_000, "family")
+    assert data["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "128000"
+
+    # Settings > AI, for the provider
+    from models.llm import LlmProvider
+    db.query(LlmProvider).filter(LlmProvider.kind == "deepinfra").update({"context_window": 1_000_000})
+    db.commit()
+    data = call(admin, "POST", f"{base(assessment)}/sessions/{data['session_id']}/terminal").json()
+    assert (data["context_window"], data["context_source"]) == (1_000_000, "set")
+    assert data["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "1000000"
+
+    # `aida run --context`, for this launch
+    data = call(admin, "POST", f"{base(assessment)}/sessions", json={"context": "200k"}).json()
+    assert data["context_window"] == 200_000
+    assert data["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "200000"
+
+    r = call(admin, "POST", f"{base(assessment)}/sessions", json={"context": "huge"})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "invalid_request"

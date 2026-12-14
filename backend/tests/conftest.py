@@ -166,7 +166,7 @@ class Factory:
         if active:
             settings = self.db.get(LlmSettings, 1)
             if settings is None:
-                settings = LlmSettings(id=1, default_budget_usd=10, default_budget_tokens=20_000_000)
+                settings = LlmSettings(id=1)
                 self.db.add(settings)
             settings.active_provider = kind
         self.db.commit()

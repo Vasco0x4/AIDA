@@ -116,17 +116,29 @@ async def test_settings_and_prices_view(admin):
         "retest_model": "claude-haiku-5-5",
         "manual_prices": {"zai-org/GLM-4.6": {"input": 0.5, "output": 2}},
     })
-    resp = await api("PUT", "/api/llm/settings", admin, json={
-        "active_provider": "deepinfra", "default_budget_usd": 5, "default_budget_tokens": 1000000})
+    resp = await api("PUT", "/api/llm/settings", admin, json={"active_provider": "deepinfra"})
     data = resp.json()
     assert data["active_provider"] == "deepinfra"
-    assert (data["default_budget_usd"], data["default_budget_tokens"]) == (5.0, 1000000)
+    assert not any("budget" in key for key in data)
     deepinfra = next(p for p in data["providers"] if p["kind"] == "deepinfra")
     assert deepinfra["experimental"] == {"zai-org/GLM-4.6": True, "claude-haiku-5-5": False}
     assert deepinfra["model_prices"]["zai-org/GLM-4.6"]["source"] == "manual"
     assert deepinfra["model_prices"]["claude-haiku-5-5"]["source"] == "anthropic"
     assert (await api("PUT", "/api/llm/settings", admin,
                       json={"active_provider": "nope"})).status_code == 404
+
+
+async def test_context_window_per_provider(admin):
+    await api("PUT", "/api/llm/providers/anthropic", admin, json={"agent_model": "claude-opus-4-6"})
+    view = lambda data: next(p for p in data["providers"] if p["kind"] == "anthropic")  # noqa: E731
+    data = (await api("GET", "/api/llm/settings", admin)).json()
+    assert (view(data)["context_window"], view(data)["context_window_detected"]) == (None, 200_000)
+    data = (await api("PUT", "/api/llm/providers/anthropic", admin, json={"context_window": "1m"})).json()
+    assert (view(data)["context_window"], view(data)["context_window_effective"]) == (1_000_000, 1_000_000)
+    data = (await api("PUT", "/api/llm/providers/anthropic", admin, json={"context_window": "auto"})).json()
+    assert view(data)["context_window"] is None
+    assert (await api("PUT", "/api/llm/providers/anthropic", admin,
+                      json={"context_window": "lots"})).status_code == 400
 
 
 # --- compatibility test -------------------------------------------------------------
@@ -290,11 +302,12 @@ async def test_policy_defaults_override_and_spend(admin, make, fake_provider):
     assessment = make.assessment()
     view = (await api("GET", f"/api/llm/assessments/{assessment.id}/policy", admin)).json()
     assert view["allowed_models"] == ["claude-haiku-5-5", "claude-sonnet-5-5"]
-    assert (view["budget_usd"], view["models_overridden"], view["spent_usd"]) == (10.0, False, 0.0)
+    assert (view["models_overridden"], view["spent_usd"]) == (False, 0.0)
+    assert not any("budget" in key for key in view)
 
     view = (await api("PUT", f"/api/llm/assessments/{assessment.id}/policy", admin,
-                      json={"allowed_models": ["claude-opus-5-5"], "budget_usd": 2.5})).json()
-    assert view["allowed_models"] == ["claude-opus-5-5"] and view["budget_usd"] == 2.5
+                      json={"allowed_models": ["claude-opus-5-5"]})).json()
+    assert view["allowed_models"] == ["claude-opus-5-5"]
 
     token = make.gateway_token(assessment)
     fake_provider.on("/v1/messages", lambda r: _tool_stream("claude-opus-5-5"))
@@ -303,12 +316,12 @@ async def test_policy_defaults_override_and_spend(admin, make, fake_provider):
     assert view["calls"] == 1 and view["spent_usd"] > 0
 
     view = (await api("PUT", f"/api/llm/assessments/{assessment.id}/policy", admin,
-                      json={"allowed_models": None, "budget_usd": None})).json()
-    assert view["models_overridden"] is False and view["budget_usd"] == 10.0
+                      json={"allowed_models": None})).json()
+    assert view["models_overridden"] is False
 
     summary = (await api("GET", "/api/llm/usage/summary", admin)).json()["assessments"]
     [entry] = [e for e in summary if e["assessment_id"] == assessment.id]
-    assert entry["calls"] == 1 and entry["budget_usd"] == 10.0
+    assert entry["calls"] == 1 and entry["spent_usd"] > 0
 
     rows = (await api("GET", f"/api/llm/usage?assessment_id={assessment.id}", admin)).json()
     assert rows[0]["model"] == "claude-opus-5-5" and rows[0]["output_tokens"] == 30
