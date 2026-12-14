@@ -71,8 +71,8 @@ DOCKER_API_VERSION = "1.45"
 # Endpoint gateway priorities need API 1.48 (Engine 28): used when available.
 GW_PRIORITY_API = (1, 48)
 # Version of the container isolation, also set as the aida.sandbox label by
-# agent/Dockerfile and checked by aida.py (AGENT_SANDBOX_VERSION).
-SANDBOX_VERSION = "2"
+# agent/Dockerfile. 3: sessions run in the terminal (aida-agent-init, no aida-agentd).
+SANDBOX_VERSION = "3"
 AGENT_USER = "aida"
 CLAUDE_DIR = f"/home/{AGENT_USER}/.claude"
 WORKSPACE_BASE = "/workspace"

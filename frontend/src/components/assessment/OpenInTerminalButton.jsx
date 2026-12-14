@@ -8,16 +8,20 @@ import { canLaunchOnHost, launchAidaOnHost, launchCommand } from '../../services
  * which lists the assessment's sessions and runs Claude Code in the
  * assessment's own container, one tmux session per agent session. When the
  * helper can't, the command is shown to copy.
+ *
+ * Agents work in AIDA's own workspaces: an assessment in an Exegol container
+ * is first moved to aida-pentest (onChangeContainer opens that dialog).
  */
-const OpenInTerminalButton = ({ assessmentName }) => {
-  const [state, setState] = useState('idle'); // idle | opening | opened | manual
+const OpenInTerminalButton = ({ assessmentName, containerName, onChangeContainer }) => {
+  const [state, setState] = useState('idle'); // idle | opening | opened | manual | exegol
+  const inExegol = (containerName || '').startsWith('exegol-');
   const [error, setError] = useState(null);
   const [copied, setCopied] = useState(false);
   const ref = useRef(null);
   const command = launchCommand(assessmentName, 'agent');
 
   useEffect(() => {
-    if (state !== 'manual' && state !== 'opened') return undefined;
+    if (state === 'idle' || state === 'opening') return undefined;
     const onDown = (e) => {
       if (ref.current && !ref.current.contains(e.target)) setState('idle');
     };
@@ -34,6 +38,10 @@ const OpenInTerminalButton = ({ assessmentName }) => {
 
   const open = async () => {
     setError(null);
+    if (inExegol) {
+      setState('exegol');
+      return;
+    }
     if (!canLaunchOnHost(assessmentName)) {
       setError('This name can’t be opened from the browser.');
       setState('manual');
@@ -84,6 +92,28 @@ const OpenInTerminalButton = ({ assessmentName }) => {
             Terminal opened. Pick a session or start a new one there. <kbd className="font-mono">Ctrl-b d</kbd> detaches:
             Claude keeps working, and this button opens it again.
           </span>
+        </div>
+      )}
+
+      {state === 'exegol' && (
+        <div role="dialog" aria-label="Open in terminal" className="absolute right-0 top-full mt-2 w-96 p-3 rounded-lg shadow-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/30 text-xs text-amber-800 dark:text-amber-300 z-50">
+          <p className="flex items-start gap-1.5">
+            <AlertTriangle className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />
+            <span>
+              This assessment&apos;s workspace is in the Exegol container <span className="font-mono">{containerName}</span>.
+              The agent works in AIDA&apos;s own workspaces: move the assessment to aida-pentest first
+              (the files already in Exegol are not copied).
+            </span>
+          </p>
+          {onChangeContainer && (
+            <button
+              type="button"
+              onClick={() => { setState('idle'); onChangeContainer(); }}
+              className="mt-2 px-2.5 py-1 rounded-md font-medium text-white bg-amber-600 hover:bg-amber-700"
+            >
+              Change container…
+            </button>
+          )}
         </div>
       )}
 

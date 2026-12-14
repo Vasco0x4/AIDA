@@ -115,23 +115,28 @@ In every case, first create an assessment in the web UI.
 
 Each assessment gets its **own container** with **Claude Code inside it**. Claude's own Bash and file tools, and the AIDA `execute()` / `python_exec()` / `http_request()` tools, all run in the same sandbox: nothing executes on your host. `aida-runner`, the only AIDA component allowed to create containers, makes it from a fixed template.
 
-Claude reaches the model through AIDA's LLM gateway: first pick a provider and save its key in **Settings › AI** (Anthropic, OpenRouter, DeepInfra or any Anthropic-compatible endpoint). The container never holds the key, and each assessment has a hard budget.
+Claude reaches the model through AIDA's LLM gateway: first pick a provider and save its key in **Settings › AI** (Anthropic, OpenRouter, DeepInfra or any Anthropic-compatible endpoint). The container never holds the key. Every call is counted in **Settings › AI › Usage**; nothing caps it.
 
-**From the web UI:** open the assessment, then **Launch agent** → **Open console**. Give the agent its task and follow its work live: its commands follow your command settings (open, filter or closed), or ask for everything; you approve them in the thread, change the model, interrupt or stop it. **Open in terminal** opens the same session in a terminal on the AIDA machine (`aida run "<assessment>"`); if the button isn't there (the UI is opened from another machine, or the AIDA helper isn't running), the menu shows the command to copy instead.
+**From the web UI:** open the assessment and click **Open in terminal**. A terminal opens on the AIDA machine with `aida run "<assessment>"`: pick one of the assessment's sessions or start a new one. If the button can't open a terminal (the UI is opened from another machine, or the AIDA helper isn't running), it shows the command to copy instead.
 
 **From a terminal:**
 
 ```bash
-aida run "target-corp"            # take the assessment's agent session in Claude Code, attach
-aida run "target-corp" --new      # a new session instead of the current one
-aida run "target-corp" --yes      # no permission prompts (Claude is sandboxed)
-aida shell "target-corp"          # shell in the same container
-aida ps                           # list agent containers
-aida stop "target-corp"           # stop (files and installed tools kept)
-aida rm "target-corp"             # remove container, network and Claude volume (workspace kept)
+aida run "target-corp"                 # pick a session (or start one), attach
+aida run "target-corp" --new           # a new session
+aida run "target-corp" --session 3f2a  # that session
+aida run "target-corp" -m <model>      # with another model the assessment allows
+aida run "target-corp" --context 1m    # tell Claude Code the model's context window
+aida run "target-corp" --ask           # ask before each tool (by default no prompts: Claude is sandboxed)
+aida shell "target-corp"               # shell in the same container
+aida ps                                # list agent containers
+aida stop "target-corp"                # stop (files and installed tools kept)
+aida rm "target-corp"                  # remove container, network and Claude volume (workspace kept)
 ```
 
-**One session, two places.** The web console and the terminal share the assessment's session, one at a time. `aida run` takes it (if the web agent is working, it asks first: take it over, or start a new session) and the console shows it **In the terminal**. Quit Claude and leave the shell to give it back; **detach with `Ctrl-b d`** to keep it in the terminal (`aida run` re-attaches), or click **Take back** in the console. Every Bash command, from the web or the terminal, lands in Command History.
+**Sessions.** Each agent session runs in its own tmux session in the container. **Detach with `Ctrl-b d`**: Claude keeps working, and `aida run` (or the button) attaches again. Several sessions of one assessment can run side by side. Every Bash command lands in Command History.
+
+**Model and context window.** The session uses the model picked in **Settings › AI** (or `-m`), for Claude Code's main loop and its subagents alike, with no silent fallback to another model. The context window is detected from the model's name (`claude-opus-4-7` and `vertex_ai/claude-opus-4-7`: 1M; DeepSeek, Qwen, Kimi...: 128K). Set it for a provider in **Settings › AI › Context window**, or for one launch with `--context` (`200k`, `1m`, `400000`); Claude Code compacts the conversation according to it.
 
 **Several assessments at once.** Each agent only sees its own assessment, so you can run one per assessment side by side. Findings, recon and commands always land in the right assessment.
 
@@ -139,10 +144,10 @@ aida rm "target-corp"             # remove container, network and Claude volume 
 
 | | |
 |--|--|
-| Container | `aida-agent-<id>`, image `vasco0x4/aida-agent` (aida-pentest tools, Claude Code and `aida-agentd`), non-root user `aida` without sudo |
+| Container | `aida-agent-<id>`, image `vasco0x4/aida-agent` (aida-pentest tools, Claude Code and tmux), non-root user `aida` without sudo |
 | Privileges | only the `NET_RAW` capability, so nmap SYN and OS scans work. The image has no setuid binary, so no process in the container can become root or hold more. System packages can't be installed; `pip install --user` works |
 | Resources | at most 4 GB of memory, 2 CPUs and 2048 processes. Change them with `AIDA_AGENT_MEMORY`, `AIDA_AGENT_CPUS` and `AIDA_AGENT_PIDS_LIMIT` (empty = no limit) |
-| Claude config | its own volume `aida-agent-claude-<id>` (settings and conversations), shared by the console and the terminal, never by another assessment |
+| Claude config | its own volume `aida-agent-claude-<id>` (settings and conversations), never shared with another assessment |
 | Model | through AIDA's gateway, with a token per session, revoked when the session ends |
 | Policy | fixed in the image (`/etc/claude-code/managed-settings.json`): Bash commands logged, WebSearch off, only AIDA's hooks |
 | Workspace | only this assessment's folder (`~/.aida/workspaces/<name>`), mounted at the same path as in `aida-pentest` |
@@ -151,12 +156,12 @@ aida rm "target-corp"             # remove container, network and Claude volume 
 
 While an assessment's agent container is running, its `execute()` commands run there instead of the shared `aida-pentest` container.
 
-**The agent image.** `aida-runner` downloads `vasco0x4/aida-agent` the first time (amd64 and arm64; it shares most of its layers with `aida-pentest`, already on your machine). `aida start` / `aida update` keep it up to date once you have it, and it's republished weekly with the latest Claude Code.
+**The agent image.** `aida start` / `aida update` download `vasco0x4/aida-agent` (amd64 and arm64; it shares most of its layers with `aida-pentest`), or build it from `agent/Dockerfile` when there is none for this version (a few minutes the first time). It's republished weekly with the latest Claude Code.
 
 | | |
 |--|--|
 | `aida run X --pull` | download the latest image now (newer Claude Code), then `--recreate` switches to it |
-| `aida run X --recreate` | recreate the container on the current image (workspace and Claude conversations kept, tools you installed in the container are lost). Also for a container made by an older `aida run`, which the web console can't use as is (the console's **Recreate container** does the same) |
+| `aida run X --recreate` | recreate the container on the current image (workspace and Claude conversations kept, tools you installed in the container are lost). Also for a container made by an older version, which `aida run` refuses to use as is |
 | `aida run X --new` | a new Claude session, keep the container |
 | `aida run X --rebuild` | build the image from `agent/Dockerfile` instead of downloading it |
 
@@ -164,6 +169,7 @@ If the image can't be downloaded (offline, a fork without published images), `ai
 
 **Notes**
 
+- Agents work in AIDA's own workspaces. An assessment created in an Exegol container is refused: click its container name on the assessment page to move it to `aida-pentest` first (the files already in Exegol are not copied).
 - `agent` keys work even when HTTP MCP is disabled in Settings, and are accepted from private addresses only (`lan` policy): that's how the container reaches the backend. The backend mints one when it makes the container and revokes the previous one; deleting the assessment deletes its keys.
 - Other HTTP MCP clients also get their own context per API key: give each client its own key (Settings → MCP Access).
 
@@ -338,6 +344,35 @@ Run `aida update` (or the install command again): your data is kept. What change
 - PostgreSQL is no longer published on port 5432 of your machine.
 - The backend no longer talks to Docker through `tecnativa/docker-socket-proxy` on port 2375: `aida-runner` gives it a Docker API limited to the pentest and agent containers (list, inspect, start, exec; no container creation, no `docker cp`), on a Unix socket. The old `aida_docker_proxy` container is removed on the next start.
 - PostgreSQL has no network at all: it only listens on a Unix socket that it shares with the backend. Its password, `aida` until now, is replaced by a random one in `backend/.env`, and the database gets it at the next `aida start` or `aida update` (your data is kept).
+
+</details>
+
+<details>
+<summary>"AIDA's database container has no database ..." / Moving an existing database</summary>
+
+AIDA always uses its own Postgres container, `aida_postgres`, through a Unix socket. If an older setup pointed the backend at another server (`POSTGRES_HOST` in `backend/.env`, a `docker-compose.override.yml`), its data is still there: copy it into `aida_postgres`. With the old server running as `old_db` and `POSTGRES_DB=aida_db` in `backend/.env`:
+
+```bash
+docker exec old_db pg_dump -U aida -Fc aida_db > aida_db.dump
+docker exec aida_postgres createdb -U aida aida_db
+docker exec -i aida_postgres pg_restore -U aida -d aida_db --no-owner < aida_db.dump
+aida start
+```
+
+To start with an empty database instead: `docker exec aida_postgres createdb -U aida <POSTGRES_DB>`, then `aida start`.
+
+</details>
+
+<details>
+<summary>Going back to an older version</summary>
+
+Your data stays in the `aida_postgres_data` volume, but versions before 1.2 expect the database password `aida`, and `aida start` replaced it with a random one (in `backend/.env`). Before starting the old version, give the database its old password back:
+
+```bash
+docker exec aida_postgres psql -U aida -d postgres -c "ALTER ROLE aida PASSWORD 'aida'"
+```
+
+and set `POSTGRES_PASSWORD=aida` in that version's `backend/.env`. A database container made by this version has no TCP port: start the old version with its own `docker compose up -d`, which recreates it as it expects.
 
 </details>
 

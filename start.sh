@@ -74,7 +74,7 @@ fi
 
 require_docker
 detect_compose
-COMPOSE=("${COMPOSE_BIN[@]}" --project-directory "$AIDA_ROOT" "${COMPOSE_FILES[@]}")
+COMPOSE=("${COMPOSE_BIN[@]}" -p aida --project-directory "$AIDA_ROOT" "${COMPOSE_FILES[@]}")
 
 # ==============================================================================
 # Clean up what older versions left behind
@@ -85,12 +85,11 @@ migrate_old_install() {
     rm -f .aida/Caddyfile .aida/docker-compose.caddy-reset.yml \
           .aida/docker-compose.caddy-ports.yml .aida/mode-config
 
-    # Localhost deployment mode: stop its host daemon and go back to the
-    # container (the agent-container launcher refuses to run otherwise).
+    # Localhost deployment mode (removed): its marker and its host daemon.
     if [[ "$(cat .aida/deployment-mode 2>/dev/null || true)" == "localhost" ]]; then
         warn "Localhost mode was removed — commands now run in the aida-pentest container."
-        echo "container" > .aida/deployment-mode
     fi
+    rm -f .aida/deployment-mode
     local pid_file="$HOME/.aida/host-agent.pid"
     if [[ -f "$pid_file" ]]; then
         kill "$(cat "$pid_file")" 2>/dev/null || true
@@ -157,8 +156,18 @@ fi
 case "$(env_value POSTGRES_PASSWORD backend/.env)" in
     ""|aida|aida_secure_password_change_me)
         set_env_value POSTGRES_PASSWORD "$(random_string 48 'A-Za-z0-9')" backend/.env
-        log "Generated a random database password (backend/.env)" ;;
+        log "Generated a random database password (backend/.env)"
+        hint "AIDA versions before 1.2 expect the old one: to go back to one, see" \
+             "\"Going back to an older version\" in Docs/INSTALLATION.md" ;;
 esac
+# AIDA always uses its own Postgres (aida_postgres), through a Unix socket.
+case "$(env_value POSTGRES_HOST backend/.env)" in
+    ""|postgres|localhost|127.0.0.1|/var/run/postgresql) ;;
+    *) warn "backend/.env sets POSTGRES_HOST=$(env_value POSTGRES_HOST backend/.env): ignored," \
+            "AIDA uses its own database container (aida_postgres). If your data is in that" \
+            "other server, see \"Moving an existing database\" in Docs/INSTALLATION.md." ;;
+esac
+export_postgres_names
 chmod 600 backend/.env
 
 # One-time code that protects the "create first admin" screen. The UI is
@@ -172,11 +181,17 @@ fi
 AIDA_SETUP_CODE=$(cat "$AIDA_SETUP_CODE_FILE")
 export AIDA_SETUP_CODE AIDA_PORT
 
-# Remember a custom port so `aida status`, `aida doctor`... use it too.
+# Remember a custom port or address so `aida status`, `aida doctor`... use
+# them too.
 if [[ "$AIDA_PORT" == 31337 ]]; then
     rm -f "$AIDA_STATE_DIR/port"
 else
     echo "$AIDA_PORT" > "$AIDA_STATE_DIR/port"
+fi
+if [[ "$AIDA_BIND" == 0.0.0.0 ]]; then
+    rm -f "$AIDA_STATE_DIR/bind"
+else
+    echo "$AIDA_BIND" > "$AIDA_STATE_DIR/bind"
 fi
 
 # ==============================================================================
@@ -290,15 +305,44 @@ if [[ ${#to_pull[@]} -gt 0 ]]; then
         compose build "${to_build[@]}" \
             || die "Could not build ${to_build[*]}." "See the error above, or ask for help with the output of: aida doctor"
     fi
-    # Agent image (`aida run`): downloaded on the first `aida run`, then
-    # kept up to date here like the others.
-    agent_image="${AIDA_AGENT_IMAGE:-vasco0x4/aida-agent:${AIDA_VERSION:-latest}}"
-    if ! $DEV && [[ "${AIDA_BUILD:-}" != "1" && "$last_pull" != "$head_commit" ]] \
-        && docker image inspect "$agent_image" >/dev/null 2>&1; then
-        docker pull "$agent_image" \
-            || warn "Could not check for a newer $agent_image — using the one already here."
+fi
+
+# Agent image (`aida run`, the "Open in terminal" button): downloaded, or
+# built from agent/Dockerfile when there is none for this version (it must
+# carry the sandbox version aida-runner expects).
+agent_image="${AIDA_AGENT_IMAGE:-vasco0x4/aida-agent:${AIDA_VERSION:-latest}}"
+agent_sandbox=$(sed -n 's/^LABEL aida.sandbox="\([0-9]*\)".*/\1/p' agent/Dockerfile)
+agent_image_ok() {
+    [[ "$(docker image inspect -f '{{index .Config.Labels "aida.sandbox"}}' "$agent_image" 2>/dev/null)" \
+        == "$agent_sandbox" ]]
+}
+build_agent=false
+if $DEV || [[ "${AIDA_BUILD:-}" == "1" ]]; then
+    build_agent=true
+elif ! agent_image_ok || [[ "$last_pull" != "$head_commit" ]]; then
+    # Not published for this version: built (the Docker cache keeps it quick
+    # when agent/ didn't change).
+    if ! docker pull -q "$agent_image" >/dev/null 2>&1 || ! agent_image_ok; then
+        build_agent=true
     fi
-    $DEV || echo "$head_commit" > .aida/last-pull
+fi
+if $build_agent; then
+    section "Building the agent image ($agent_image)"
+    echo "  ${DIM}A few minutes the first time; later builds reuse it.${NC}"
+    agent_args=()
+    # Linux keeps numeric owners on bind mounts: the agent user gets yours.
+    if [[ "$(uname -s)" == Linux && "$(id -u)" != 0 ]]; then
+        agent_args+=(--build-arg "AIDA_UID=$(id -u)" --build-arg "AIDA_GID=$(id -g)")
+    fi
+    # On top of the aida-pentest image this install uses.
+    pentest_image=$(service_image aida-pentest)
+    [[ -n "$pentest_image" ]] && agent_args+=(--build-arg "BASE_IMAGE=$pentest_image")
+    docker build -q -t "$agent_image" "${agent_args[@]}" agent >/dev/null \
+        || warn "Could not build $agent_image: aida run will try again." \
+                "Or build it yourself: docker build -t $agent_image agent"
+fi
+if ! $DEV && [[ ${#to_pull[@]} -gt 0 ]]; then
+    echo "$head_commit" > .aida/last-pull
 fi
 
 # ==============================================================================
@@ -320,9 +364,32 @@ if ! sync_postgres_password aida_postgres backend/.env; then
          "AIDA still works. Details: aida logs postgres"
 fi
 
+# The backend's database must be in aida_postgres. It may not be after an
+# install that used another Postgres (POSTGRES_HOST, an override file): say
+# so, instead of a backend that restarts in a loop.
+pg_user=$(env_value POSTGRES_USER backend/.env); pg_user=${pg_user:-aida}
+pg_db=$(env_value POSTGRES_DB backend/.env); pg_db=${pg_db:-aida_assessments}
+# (Only when psql answers: an error there is the backend's to report.)
+if wait_until 30 docker exec aida_postgres pg_isready -q -U "$pg_user" \
+    && pg_has_db=$(printf '%s\n' "SELECT 1 FROM pg_database WHERE datname = :'db';" \
+        | docker exec -i aida_postgres psql -X -q -tA -U "$pg_user" -d postgres -v db="$pg_db" 2>/dev/null) \
+    && [[ "$pg_has_db" != 1 ]]; then
+    compose stop backend >/dev/null 2>&1 || true
+    die "AIDA's database container has no database \"$pg_db\" (POSTGRES_DB in backend/.env)." \
+        "Your data may still be in the Postgres an older setup used: see \"Moving an existing database\" in Docs/INSTALLATION.md." \
+        "To start with an empty one instead: docker exec aida_postgres createdb -U $pg_user $pg_db, then aida start"
+fi
+
 printf "  Waiting for the backend... "
 if ! wait_until 120 curl -fsS --max-time 3 "$AIDA_BACKEND_URL/health"; then
     echo "${RED}timeout${NC}"
+    # Its last error, so the cause shows up here.
+    last_error=$(docker logs --tail 300 aida_backend 2>&1 \
+        | grep -iE 'error|fatal|exception|refused|does not exist' | tail -3 || true)
+    if [[ -n "$last_error" ]]; then
+        echo "  ${DIM}Last errors of the backend:${NC}"
+        sed 's/^/    /' <<<"$last_error"
+    fi
     die "The backend did not start." "See what went wrong: aida logs backend"
 fi
 echo "${GREEN}ready${NC}"
@@ -347,6 +414,21 @@ echo "${GREEN}ready${NC}"
 pkill -f "tools/helper.py" 2>/dev/null || true
 if command -v python3 >/dev/null 2>&1; then
     AIDA_PORT="$AIDA_PORT" nohup python3 "$AIDA_ROOT/tools/helper.py" >/dev/null 2>&1 &
+fi
+
+# The `aida` command, if it isn't in PATH yet (install.sh links it; not
+# when this script is run from a clone).
+if ! command -v aida >/dev/null 2>&1; then
+    for bin_dir in "$HOME/.local/bin" "$HOME/bin" /usr/local/bin /opt/homebrew/bin; do
+        case ":$PATH:" in *":$bin_dir:"*) ;; *) continue ;; esac
+        if [[ -d "$bin_dir" && -w "$bin_dir" ]]; then
+            ln -sf "$AIDA_ROOT/aida" "$bin_dir/aida" && log "Installed the aida command in $bin_dir"
+            break
+        fi
+    done
+    command -v aida >/dev/null 2>&1 \
+        || warn "The aida command is not in your PATH. Add it with: ln -s \"$AIDA_ROOT/aida\" ~/.local/bin/aida" \
+                "(and put ~/.local/bin in your PATH)"
 fi
 
 # ==============================================================================

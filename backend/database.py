@@ -63,6 +63,17 @@ def init_db():
     Initialize database via Alembic migrations, then ensure any new
     models not yet covered by migrations are created via create_all().
     """
+    # A database that can't be reached (missing, wrong password...) is the
+    # error to show: Alembic would only hide it behind its own warning.
+    from sqlalchemy.exc import OperationalError
+    try:
+        with engine.connect():
+            pass
+    except OperationalError as exc:
+        logger.error("Cannot connect to the database", database=engine.url.database,
+                     error=str(getattr(exc, "orig", exc)).strip())
+        raise
+
     try:
         from alembic.config import Config
         from alembic import command

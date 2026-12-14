@@ -104,7 +104,7 @@ Then open **https://localhost:31337**, continue past the self-signed certificate
 
 ### Launch the Agent
 
-Pick your model provider in **Settings › AI**, create an assessment, then click **Launch agent** → **Open console**: the agent runs inside the assessment's own container (it only sees that assessment), and you follow it and approve its commands from the web. Or take the same session in a terminal:
+Pick your model provider in **Settings › AI**, create an assessment, then click **Open in terminal**: Claude Code runs inside the assessment's own container (it only sees that assessment), in a terminal on the AIDA machine. Or from any terminal:
 
 ```bash
 # Claude Code inside the assessment's own container — one per assessment, side by side
@@ -115,7 +115,7 @@ aida --assessment "target-corp"
 aida --assessment "target-corp" --cli codex
 ```
 
-The first launch downloads the agent image. The model goes through AIDA's gateway, so the container never holds your provider key. Detach with `Ctrl-b d`: the agent keeps working, and `aida run` re-attaches.
+The model goes through AIDA's gateway, so the container never holds your provider key. Each session runs in its own tmux session: detach with `Ctrl-b d`, the agent keeps working, and `aida run` re-attaches.
 
 `aida stop` · `aida update` · `aida status` · `aida doctor` when something is off.
 

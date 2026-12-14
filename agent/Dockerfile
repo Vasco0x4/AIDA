@@ -105,7 +105,7 @@ RUN chmod 0755 /usr/local/bin/aida-agent-init /usr/local/bin/aida-hook \
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 # aida-runner checks this to refuse images made for older, looser settings
 # (sudo, nmap needing NET_ADMIN). Bump it with SANDBOX_VERSION in runner/aida_runner.py.
-LABEL aida.sandbox="2"
+LABEL aida.sandbox="3"
 
 USER aida
 WORKDIR /workspace

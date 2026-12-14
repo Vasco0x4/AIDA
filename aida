@@ -236,7 +236,11 @@ cmd_doctor() {
     esac
     local ip
     ip=$(lan_ip)
-    [[ -n "$ip" ]] && info "From other machines: https://${ip}:${AIDA_PORT}"
+    if [[ "$AIDA_BIND" != "0.0.0.0" ]]; then
+        info "Only reachable from this machine (AIDA_BIND=${AIDA_BIND}; AIDA_BIND=0.0.0.0 aida start opens it to the network)"
+    elif [[ -n "$ip" ]]; then
+        info "From other machines: https://${ip}:${AIDA_PORT}"
+    fi
     if curl -fsS --max-time 2 http://127.0.0.1:9876/status >/dev/null 2>&1; then
         ok "Host helper running (open folders / terminals from the UI)"
     else

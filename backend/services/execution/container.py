@@ -2,11 +2,8 @@
 Container execution backend — runs commands inside the aida-pentest
 (or any configured) Docker container via `docker exec`.
 
-This is the historical AIDA execution path. All the logic here was lifted
-verbatim from the original `ContainerService` helpers; the only change is
-that it now lives behind the `ExecutionBackend` interface so the service
-layer can swap to `HostAgentExecutionBackend` when deployment mode is
-"localhost".
+All the logic here was lifted verbatim from the original `ContainerService`
+helpers; it lives behind the `ExecutionBackend` interface.
 """
 import asyncio
 import shlex

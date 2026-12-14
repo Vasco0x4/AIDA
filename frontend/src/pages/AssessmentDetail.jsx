@@ -515,7 +515,11 @@ const AssessmentDetail = () => {
             <Send className="w-3.5 h-3.5" />
             <span>Send</span>
           </button>
-          <OpenInTerminalButton assessmentName={assessment.name} />
+          <OpenInTerminalButton
+            assessmentName={assessment.name}
+            containerName={assessment.container_name}
+            onChangeContainer={() => setShowChangeContainerModal(true)}
+          />
         </div>
       </div>
 

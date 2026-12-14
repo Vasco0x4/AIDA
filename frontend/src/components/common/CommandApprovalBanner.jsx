@@ -38,7 +38,9 @@ const CommandApprovalToast = () => {
             gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.2);
             osc.start(ctx.currentTime);
             osc.stop(ctx.currentTime + 0.2);
-        } catch (e) { }
+        } catch {
+            // No audio (autoplay policy, no AudioContext): the banner is enough.
+        }
     }, []);
 
     // Handle visibility

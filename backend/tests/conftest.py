@@ -31,8 +31,6 @@ os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ.setdefault("SECRET_KEY", "tests-only-secret-key-0123456789abcdef")
 os.environ["LOG_FILE_ENABLED"] = "false"
 os.environ["LOG_CONSOLE_ENABLED"] = "false"
-# The MCP service would otherwise look for pentest containers with `docker ps`.
-os.environ["AIDA_DEPLOYMENT_MODE"] = "localhost"
 os.environ.pop("AIDA_TOKEN", None)
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]

@@ -66,9 +66,10 @@ stop-legacy.sh
 /.aida/setup-code
 /.aida/last-pull
 /.aida/port
+/.aida/bind
 /.aida/aida-local-ca.crt
 
-# CLI venv (top-level) — created by start.sh for MCP/host-agent
+# CLI venv (top-level), for the MCP server and the aida CLI
 /.venv/
 
 # Docker
