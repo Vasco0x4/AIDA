@@ -103,7 +103,7 @@ def test_recreate_must_be_a_boolean(runner, ensure_request):
 
 
 def test_other_operations_only_take_an_assessment_id(runner):
-    for op in ("stop", "remove", "status", "kill_terminal"):
+    for op in ("stop", "remove", "status"):
         assert refused(runner, op, {"assessment_id": 1, "force": True}).code == "unknown_field"
         assert refused(runner, op, {}).code == "invalid_request"
         assert refused(runner, op, [1]).code == "invalid_request"
@@ -439,16 +439,6 @@ def test_list_only_shows_this_install(runner, docker, ensure_request):
     listed = runner.dispatch("list", {})["containers"]
     assert [c["assessment_id"] for c in listed] == [3, 12]
     assert all("agent_key" not in json.dumps(c).replace("agent_key_prefix", "") for c in listed)
-
-
-def test_kill_terminal_runs_the_fixed_command(runner, docker, ensure_request):
-    assert runner.dispatch("kill_terminal", {"assessment_id": 7}) == {"assessment_id": 7,
-                                                                      "killed": False}
-    ensure(runner, ensure_request())
-    assert runner.dispatch("kill_terminal", {"assessment_id": 7})["killed"] is True
-    assert docker.execs[-1] == ("aida-agent-7", ["tmux", "kill-session", "-t", "aida"], "aida")
-    docker.exec_codes["tmux"] = 1  # no session
-    assert runner.dispatch("kill_terminal", {"assessment_id": 7})["killed"] is False
 
 
 def test_reconcile_reattaches_the_backend(runner, docker, ensure_request):

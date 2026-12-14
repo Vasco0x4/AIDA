@@ -27,7 +27,6 @@ API (JSON bodies, header `Authorization: Bearer $AIDA_RUNNER_SECRET`):
     POST /v1/remove          {"assessment_id"}: container, network, Claude volume
     POST /v1/status          {"assessment_id"}
     GET  /v1/list
-    POST /v1/kill_terminal   {"assessment_id"}: tmux kill-session -t aida
     GET  /healthz            no secret needed
 
 Errors are {"error": {"code", "message", "details"?}}.
@@ -75,7 +74,6 @@ GW_PRIORITY_API = (1, 48)
 # agent/Dockerfile and checked by aida.py (AGENT_SANDBOX_VERSION).
 SANDBOX_VERSION = "2"
 AGENT_USER = "aida"
-TMUX_SESSION = "aida"
 CLAUDE_DIR = f"/home/{AGENT_USER}/.claude"
 WORKSPACE_BASE = "/workspace"
 WORKSPACE_SUBDIRS = ("recon", "exploits", "loot", "notes", "scripts", "context")
@@ -314,7 +312,6 @@ OPERATIONS = {
     "stop": ("POST", {"assessment_id": True}),
     "remove": ("POST", {"assessment_id": True}),
     "status": ("POST", {"assessment_id": True}),
-    "kill_terminal": ("POST", {"assessment_id": True}),
     "list": ("GET", {}),
 }
 
@@ -1189,19 +1186,6 @@ class Runner:
         result = self.status(assessment_id)
         result.update(removed=removed, errors=errors)
         return result
-
-    def kill_terminal(self, assessment_id: int) -> dict:
-        """End the terminal's Claude session (tmux session `aida`), if any."""
-        names = self.names(assessment_id)
-        with self._lock(assessment_id):
-            container = self.docker.inspect_container(names.container)
-            killed = False
-            if container is not None and (container.get("State") or {}).get("Running"):
-                code, _ = self.docker.exec(container["Id"],
-                                           ["tmux", "kill-session", "-t", TMUX_SESSION],
-                                           AGENT_USER, timeout=30)
-                killed = code == 0
-        return {"assessment_id": assessment_id, "killed": killed}
 
     # --- housekeeping ----------------------------------------------------------------
 

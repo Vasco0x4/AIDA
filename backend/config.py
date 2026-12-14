@@ -47,9 +47,6 @@ class Settings(BaseSettings):
     # The backend as agent containers reach it: the alias it has on each
     # assessment's network. The gateway is at /llm, the MCP server at /mcp.
     AGENT_BACKEND_URL: str = "http://aida-backend:8000"
-    # How long POST /api/assessments/{id}/agent/session waits for the
-    # container's aida-agentd to connect.
-    AGENTD_CONNECT_TIMEOUT: float = 60.0
     # aida-runner (runner/aida_runner.py) creates and starts those containers
     # for the web console: the backend itself can't create containers. It
     # listens on a Unix socket in a volume shared with the backend only; the

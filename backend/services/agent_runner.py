@@ -89,8 +89,6 @@ class RunnerClient:
     def remove(self, assessment_id: int) -> Dict[str, Any]:
         return self._call("POST", "/v1/remove", {"assessment_id": assessment_id})
 
-    def kill_terminal(self, assessment_id: int) -> Dict[str, Any]:
-        return self._call("POST", "/v1/kill_terminal", {"assessment_id": assessment_id})
 
     def list(self) -> Dict[str, Any]:
         return self._call("GET", "/v1/list")
