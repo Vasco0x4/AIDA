@@ -78,13 +78,19 @@ def session_env(choice: ModelChoice, token: str, model: Optional[str] = None) ->
         "ANTHROPIC_BASE_URL": settings.AGENT_BACKEND_URL.rstrip("/") + "/llm",
         "ANTHROPIC_AUTH_TOKEN": token,
         "ANTHROPIC_API_KEY": "",
-        # Every slot: a forgotten one would send a Claude model name to the provider.
+        # Every slot gets the session's model: the lead, the workers, compaction
+        # and Claude Code's small background calls all use it. A forgotten slot
+        # would send a model name the provider does not serve.
         "ANTHROPIC_MODEL": model,
         "ANTHROPIC_DEFAULT_OPUS_MODEL": model,
         "ANTHROPIC_DEFAULT_SONNET_MODEL": model,
         "ANTHROPIC_DEFAULT_FABLE_MODEL": model,
-        "ANTHROPIC_DEFAULT_HAIKU_MODEL": choice.small_model,
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": model,
+        "ANTHROPIC_SMALL_FAST_MODEL": model,
         "CLAUDE_CODE_SUBAGENT_MODEL": model,
+        # After an API refusal Claude Code retries on a hardcoded Anthropic model
+        # and stays on it for the rest of the session: one the provider does not serve.
+        "CLAUDE_CODE_NO_MODEL_FALLBACK": "1",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         # The meter then records request_class (main, subagent...).
         "CLAUDE_CODE_GATEWAY_HINT_HEADERS": "1",

@@ -16,6 +16,7 @@ from config import settings
 from schemas.system import SystemStatusResponse, SystemInfoResponse, BackendStatus, DatabaseStatus, ExegolStatus, PlatformSettingResponse, UpdateSettingRequest
 from services.container_service import ContainerService
 from models.platform_settings import PlatformSettings
+from api.context_documents import _DEFAULT_FILE_MB, _DEFAULT_ZIP_MB
 
 router = APIRouter(prefix="/system", tags=["system"])
 
@@ -189,13 +190,13 @@ async def get_platform_setting(key: str, db: Session = Depends(get_db)):
         if key == "max_context_file_size":
             return PlatformSettingResponse(
                 key=key,
-                value=str(settings.MAX_CONTEXT_FILE_SIZE // (1024 * 1024)),
+                value=str(_DEFAULT_FILE_MB),
                 description="Maximum size (MB) for a single file uploaded to /context"
             )
         if key == "max_source_zip_size":
             return PlatformSettingResponse(
                 key=key,
-                value=str(settings.MAX_SOURCE_ZIP_SIZE // (1024 * 1024)),
+                value=str(_DEFAULT_ZIP_MB),
                 description="Maximum size (MB) for a source-code ZIP uploaded to /source"
             )
         if key == "mcp_http_enabled":
