@@ -38,7 +38,7 @@ const DOCS_BASE_URL = /^https?:\/\//.test(_apiBase)
 
 const Settings = () => {
   const { theme, toggleTheme, isDark, primaryColor, setPrimaryColor, colorThemes } = useTheme();
-  // ?tab=ai opens a tab directly (links from the agent console).
+  // ?tab=ai opens a tab directly.
   const [searchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState(() => {
     const tab = searchParams.get('tab');
