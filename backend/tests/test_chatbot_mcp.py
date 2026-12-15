@@ -36,6 +36,13 @@ if str(_MODULES_DIR) not in sys.path:
 import mcp_handlers  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _logs_in_tmp(tmp_path, monkeypatch):
+    """The provenance log goes to the backend's logs folder: keep it in tmp."""
+    from config import settings
+    monkeypatch.setattr(settings, "LOG_DIR", str(tmp_path))
+
+
 # --------------------------------------------------------------------------- #
 # Fakes (never a real bot)
 # --------------------------------------------------------------------------- #
@@ -244,3 +251,37 @@ async def test_open_session_handler_validates_arguments(tmp_path):
     svc = FakeMcpService(_assessment(tmp_path))
     out = await mcp_handlers._handle_chatbot_open_session({"agent": "", "vector": ""}, svc)
     assert "required" in out[0].text
+
+
+# --------------------------------------------------------------------------- #
+# The provenance log: where it lands, and reading it back (chatbot_log)
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.asyncio
+async def test_log_lands_in_backend_logs_folder(tmp_path):
+    svc = FakeMcpService(_assessment(tmp_path))
+    await mcp_handlers._handle_chatbot_open_session({"agent": "atk1", "vector": "v"}, svc)
+    await mcp_handlers._handle_chatbot_send({"session_id": "fs1", "message": "hello"}, svc)
+    log = tmp_path / "assessment-1" / "chatbot" / "conversation.jsonl"
+    assert log.exists() and len(log.read_text().splitlines()) == 2
+
+
+@pytest.mark.asyncio
+async def test_log_handler_reads_back_and_pages(tmp_path):
+    svc = FakeMcpService(_assessment(tmp_path))
+    await mcp_handlers._handle_chatbot_open_session({"agent": "atk1", "vector": "v"}, svc)
+    await mcp_handlers._handle_chatbot_send({"session_id": "fs1", "message": "hello"}, svc)
+    out = (await mcp_handlers._handle_chatbot_log({}, svc))[0].text
+    assert "[seq 1] sent" in out and "hello" in out
+    assert "[seq 2] reply" in out and "echo:hello" in out
+    page = (await mcp_handlers._handle_chatbot_log({"limit": 1}, svc))[0].text
+    assert "[seq 2]" not in page and "chatbot_log(from_seq=2)" in page
+    other = (await mcp_handlers._handle_chatbot_log({"session_id": "nope"}, svc))[0].text
+    assert "No logged exchange matches" in other
+
+
+@pytest.mark.asyncio
+async def test_log_handler_before_any_message(tmp_path):
+    svc = FakeMcpService(_assessment(tmp_path))
+    out = (await mcp_handlers._handle_chatbot_log({}, svc))[0].text
+    assert "Nothing logged yet" in out

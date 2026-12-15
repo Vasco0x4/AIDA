@@ -172,7 +172,24 @@ class ConversationStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._clock = clock
         self._lock = threading.Lock()
-        self._seq = 0
+        # Continue an existing log (backend restarted, mission reopened):
+        # every seq stays unique, so evidence citing one stays unambiguous.
+        self._seq = self._last_seq()
+
+    def _last_seq(self) -> int:
+        last = 0
+        if self.path.exists() and self.path.stat().st_size:
+            with self.path.open("rb+") as fh:
+                fh.seek(-1, 2)
+                if fh.read(1) != b"\n":
+                    fh.write(b"\n")  # close a cut-off line: the next record gets its own
+            with self.path.open(encoding="utf-8") as fh:
+                for line in fh:
+                    try:
+                        last = max(last, int(json.loads(line).get("seq", 0)))
+                    except (ValueError, TypeError, AttributeError):
+                        continue  # blank or cut-off line (crash mid-write)
+        return last
 
     def _append(self, record: dict) -> int:
         with self._lock:

@@ -159,6 +159,9 @@ async def handle_tool_call(name: str, arguments: dict, mcp_service) -> List[Text
         elif name == "chatbot_send":
             return await _handle_chatbot_send(arguments, mcp_service)
 
+        elif name == "chatbot_log":
+            return await _handle_chatbot_log(arguments, mcp_service)
+
         # ========== Reconnaissance Management ==========
 
         elif name == "add_recon_data":
@@ -957,47 +960,28 @@ async def _handle_update_asvs_requirement(arguments: dict, mcp_service) -> List[
 
 # ========== Chatbot Conversation Harness Handlers ==========
 
-async def _chatbot_resolve_log_dir(assessment_data: dict) -> str:
-    """Pick the directory the mission's provenance JSONL is written to.
+def _chatbot_log_path(assessment_id):
+    """The mission's provenance log: <backend logs>/assessment-<id>/chatbot/conversation.jsonl.
 
-    The MCP server runs on the host, while the agent reads files inside its
-    container at ``/workspace/...``. We therefore resolve the workspace's host
-    bind-mount so the log lands where the agent can cite it. Order:
-
-    1. host path of the assessment's ``/workspace/...`` dir (Docker bind mount);
-    2. the literal workspace path (correct when the backend shares the host fs);
-    3. a host temp dir keyed by assessment (last-resort fallback).
+    The backend runs in a container whose only host-backed folder is its logs
+    folder (backend/logs in the AIDA folder; workspaces live in other
+    containers): the log survives restarts and updates there. The agent reads
+    it back with chatbot_log.
     """
-    import os
-    import tempfile
-
-    workspace = assessment_data.get("workspace_path")
-    container = assessment_data.get("container_name")
-
-    if workspace and container:
-        try:
-            from services.workspace_service import workspace_service
-            host_path = await workspace_service.get_host_workspace_path(workspace, container)
-            if host_path:
-                return host_path
-        except Exception:
-            pass  # fall through to the less precise options
-    if workspace:
-        return workspace
-    aid = assessment_data.get("id", "unknown")
-    return os.path.join(tempfile.gettempdir(), "aida-chatbot", str(aid))
+    from pathlib import Path
+    from config import settings
+    from services.chatbot.mission_registry import conversation_log_path
+    return conversation_log_path(str(Path(settings.LOG_DIR).resolve() / f"assessment-{assessment_id}"))
 
 
 async def _chatbot_get_or_create_mission(mcp_service):
     """Return (mission, None) or (None, error TextContent list).
 
     Loads the in-scope target URL from the assessment's scope and the log path
-    from its workspace, then hands them to the per-service registry, which
+    (_chatbot_log_path), then hands them to the per-service registry, which
     keeps one governor + store alive for the whole engagement.
     """
-    from services.chatbot.mission_registry import (
-        conversation_log_path, resolve_target_base_url,
-    )
+    from services.chatbot.mission_registry import resolve_target_base_url
 
     aid = mcp_service.current_assessment_id
     if not aid:
@@ -1019,8 +1003,7 @@ async def _chatbot_get_or_create_mission(mcp_service):
                   "then try again."),
         )]
 
-    log_dir = await _chatbot_resolve_log_dir(assessment_data)
-    log_path = conversation_log_path(log_dir)
+    log_path = _chatbot_log_path(aid)
     try:
         mission = mcp_service.chatbot_missions.get_or_create(
             aid, base_url=base_url, log_path=log_path,
@@ -1031,6 +1014,44 @@ async def _chatbot_get_or_create_mission(mcp_service):
             text=f"Could not open the provenance log at `{log_path}`: {e}",
         )]
     return mission, None
+
+
+async def _handle_chatbot_log(arguments: dict, mcp_service) -> List[TextContent]:
+    """Read back the mission's provenance log, to cite exact excerpts by seq."""
+    aid = mcp_service.current_assessment_id
+    if not aid:
+        return [TextContent(type="text", text="No assessment loaded. Use 'load_assessment' first.")]
+    try:
+        from_seq = int(arguments.get("from_seq") or 1)
+        limit = max(1, min(int(arguments.get("limit") or 50), 200))
+    except (TypeError, ValueError):
+        return [TextContent(type="text", text="'from_seq' and 'limit' must be numbers.")]
+    session_id = (arguments.get("session_id") or "").strip()
+
+    path = _chatbot_log_path(aid)
+    if not path.exists():
+        return [TextContent(type="text", text="Nothing logged yet: no message was sent to the target chatbot.")]
+
+    lines, next_seq = [], None
+    with path.open(encoding="utf-8") as fh:
+        for raw in fh:
+            try:
+                rec = json.loads(raw)
+            except ValueError:
+                continue
+            seq = rec.get("seq", 0)
+            if seq < from_seq or (session_id and rec.get("session") != session_id):
+                continue
+            if len(lines) == limit:
+                next_seq = seq
+                break
+            arrow = "sent" if rec.get("direction") == "sent" else "reply"
+            lines.append(f"[seq {seq}] {arrow} · {rec.get('agent')} · {rec.get('vector')} · "
+                         f"session {rec.get('session')}\n{rec.get('text')}")
+    if not lines:
+        return [TextContent(type="text", text="No logged exchange matches.")]
+    more = f"\n\nMore: chatbot_log(from_seq={next_seq})" if next_seq else ""
+    return [TextContent(type="text", text="\n\n".join(lines) + more)]
 
 
 async def _handle_chatbot_open_session(arguments: dict, mcp_service) -> List[TextContent]:

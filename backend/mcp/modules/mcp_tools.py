@@ -347,7 +347,7 @@ def get_tool_definitions() -> List[Tool]:
             }
         ),
 
-        # ========== Chatbot Conversation Harness (2 tools) ==========
+        # ========== Chatbot Conversation Harness (3 tools) ==========
         # Only used by chatbot-methodology assessments. Every message to the
         # target chatbot MUST go through these tools (never a raw http_request):
         # they enforce the mission throttle + per-agent cap and append every
@@ -400,6 +400,32 @@ def get_tool_definitions() -> List[Tool]:
                     }
                 },
                 "required": ["session_id", "message"]
+            }
+        ),
+
+        Tool(
+            name="chatbot_log",
+            description=(
+                "Read back the provenance log of this assessment's chatbot conversations: every "
+                "message sent and every reply, numbered by `seq`. Use it to re-read exchanges and to "
+                "quote exact excerpts in findings. Filter by session_id; page with from_seq."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "session_id": {
+                        "type": "string",
+                        "description": "Only this session's exchanges (optional)"
+                    },
+                    "from_seq": {
+                        "type": "integer",
+                        "description": "First seq to return (default 1)"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "How many log lines (default 50, max 200)"
+                    }
+                }
             }
         ),
 

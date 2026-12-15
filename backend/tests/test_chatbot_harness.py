@@ -253,3 +253,17 @@ def test_triage_rejects_unknown_verdict():
 def test_limits_reject_bad_values(kw):
     with pytest.raises(ValueError):
         MissionLimits(**kw)
+
+
+def test_store_continues_seq_after_reopen(tmp_path):
+    """A reopened log (backend restart) never reuses a seq, even after a cut-off line."""
+    path = tmp_path / "conversation.jsonl"
+    first = ConversationStore(path)
+    first.log_sent(agent="a", vector="v", session="s", text="one")
+    first.log_sent(agent="a", vector="v", session="s", text="two")
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write('{"seq": 3, "direction": "se')      # crash mid-write
+    second = ConversationStore(path)
+    assert second.log_sent(agent="a", vector="v", session="s", text="three") == 3
+    last = path.read_text(encoding="utf-8").splitlines()[-1]
+    assert '"text": "three"' in last and last.startswith('{"seq": 3')   # its own line
