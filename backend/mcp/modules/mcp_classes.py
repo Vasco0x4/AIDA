@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 from utils.logger import get_logger
 from utils.log_context import set_assessment_id, set_container_name
 from utils.subprocess_runner import run_subprocess
+from services.chatbot.mission_registry import ChatbotMissionRegistry
 
 # Global structured logger
 logger = get_logger(__name__)
@@ -91,6 +92,11 @@ class AidaMCPService:
         self.is_initialized: bool = False
         self.tool_cache: Dict[str, bool] = {}
         self.current_target: Optional[str] = None
+
+        # Chatbot methodology: one live mission (governor + provenance store)
+        # per assessment, kept for this service's lifetime so the throttle and
+        # the per-agent cap hold across every chatbot_* call of the engagement.
+        self.chatbot_missions: ChatbotMissionRegistry = ChatbotMissionRegistry()
 
         # Output formatting settings
         self.output_max_length: int = 5000  # Default value

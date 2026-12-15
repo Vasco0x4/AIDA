@@ -15,12 +15,15 @@ from models.assessment import Assessment
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 PREPROMPT_FILE = PROMPTS_DIR / "PrePrompt.txt"
 PREPROMPT_ASVS_FILE = PROMPTS_DIR / "PrePrompt-ASVS.txt"
+PREPROMPT_CHATBOT_FILE = PROMPTS_DIR / "PrePrompt-Chatbot.txt"
 WORKSPACE_SUBDIRS = ("recon", "exploits", "loot", "notes", "scripts", "context")
 
 
 def base_prompt(methodology: Optional[str]) -> str:
     if methodology == "asvs" and PREPROMPT_ASVS_FILE.exists():
         return PREPROMPT_ASVS_FILE.read_text(encoding="utf-8")
+    if methodology == "chatbot" and PREPROMPT_CHATBOT_FILE.exists():
+        return PREPROMPT_CHATBOT_FILE.read_text(encoding="utf-8")
     return PREPROMPT_FILE.read_text(encoding="utf-8")
 
 

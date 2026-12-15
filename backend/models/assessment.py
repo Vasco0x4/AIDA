@@ -38,7 +38,7 @@ class Assessment(Base):
     environment_notes = Column(Text)
 
     # Methodology (standard discovery-driven loop vs OWASP ASVS grid)
-    methodology = Column(String(50), default="standard")  # "standard" | "asvs"
+    methodology = Column(String(50), default="standard")  # "standard" | "asvs" | "chatbot"
     asvs_level = Column(Integer, nullable=True)            # 1 | 2 | 3 (ASVS only)
     asvs_version = Column(String(20), nullable=True)       # e.g. "5.0.0"
 

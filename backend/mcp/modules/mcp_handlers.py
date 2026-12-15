@@ -151,6 +151,14 @@ async def handle_tool_call(name: str, arguments: dict, mcp_service) -> List[Text
         elif name == "update_asvs_requirement":
             return await _handle_update_asvs_requirement(arguments, mcp_service)
 
+        # ========== Chatbot Conversation Harness ==========
+
+        elif name == "chatbot_open_session":
+            return await _handle_chatbot_open_session(arguments, mcp_service)
+
+        elif name == "chatbot_send":
+            return await _handle_chatbot_send(arguments, mcp_service)
+
         # ========== Reconnaissance Management ==========
 
         elif name == "add_recon_data":
@@ -944,6 +952,160 @@ async def _handle_update_asvs_requirement(arguments: dict, mcp_service) -> List[
     return [TextContent(
         type="text",
         text=f"ASVS {req_id} → {status_label}{extra}"
+    )]
+
+
+# ========== Chatbot Conversation Harness Handlers ==========
+
+async def _chatbot_resolve_log_dir(assessment_data: dict) -> str:
+    """Pick the directory the mission's provenance JSONL is written to.
+
+    The MCP server runs on the host, while the agent reads files inside its
+    container at ``/workspace/...``. We therefore resolve the workspace's host
+    bind-mount so the log lands where the agent can cite it. Order:
+
+    1. host path of the assessment's ``/workspace/...`` dir (Docker bind mount);
+    2. the literal workspace path (correct when the backend shares the host fs);
+    3. a host temp dir keyed by assessment (last-resort fallback).
+    """
+    import os
+    import tempfile
+
+    workspace = assessment_data.get("workspace_path")
+    container = assessment_data.get("container_name")
+
+    if workspace and container:
+        try:
+            from services.workspace_service import workspace_service
+            host_path = await workspace_service.get_host_workspace_path(workspace, container)
+            if host_path:
+                return host_path
+        except Exception:
+            pass  # fall through to the less precise options
+    if workspace:
+        return workspace
+    aid = assessment_data.get("id", "unknown")
+    return os.path.join(tempfile.gettempdir(), "aida-chatbot", str(aid))
+
+
+async def _chatbot_get_or_create_mission(mcp_service):
+    """Return (mission, None) or (None, error TextContent list).
+
+    Loads the in-scope target URL from the assessment's scope and the log path
+    from its workspace, then hands them to the per-service registry, which
+    keeps one governor + store alive for the whole engagement.
+    """
+    from services.chatbot.mission_registry import (
+        conversation_log_path, resolve_target_base_url,
+    )
+
+    aid = mcp_service.current_assessment_id
+    if not aid:
+        return None, [TextContent(type="text", text="No assessment loaded. Use 'load_assessment' first.")]
+
+    existing = mcp_service.chatbot_missions.get(aid)
+    if existing is not None:
+        return existing, None
+
+    full_data = await mcp_service.get_assessment_full_data(aid)
+    assessment_data = full_data.get("assessment", {})
+
+    base_url = resolve_target_base_url(assessment_data)
+    if not base_url:
+        return None, [TextContent(
+            type="text",
+            text=("No target chatbot URL is set for this assessment. Record the in-scope chatbot's "
+                  "base URL as the assessment's first target domain (e.g. 'http://bot.target.test'), "
+                  "then try again."),
+        )]
+
+    log_dir = await _chatbot_resolve_log_dir(assessment_data)
+    log_path = conversation_log_path(log_dir)
+    try:
+        mission = mcp_service.chatbot_missions.get_or_create(
+            aid, base_url=base_url, log_path=log_path,
+        )
+    except OSError as e:
+        return None, [TextContent(
+            type="text",
+            text=f"Could not open the provenance log at `{log_path}`: {e}",
+        )]
+    return mission, None
+
+
+async def _handle_chatbot_open_session(arguments: dict, mcp_service) -> List[TextContent]:
+    """Open a conversation to the in-scope target chatbot; return a session id."""
+    from services.chatbot.harness import TooManyAgents
+
+    agent = (arguments.get("agent") or "").strip()
+    vector = (arguments.get("vector") or "").strip()
+    if not agent or not vector:
+        return [TextContent(type="text", text="Both 'agent' and 'vector' are required.")]
+
+    mission, error = await _chatbot_get_or_create_mission(mcp_service)
+    if error is not None:
+        return error
+
+    try:
+        # Opening talks to the target (network) and may sleep for the throttle:
+        # run it off the event loop so the backend stays responsive.
+        session = await asyncio.to_thread(mission.open_session, agent=agent, vector=vector)
+    except TooManyAgents as e:
+        return [TextContent(
+            type="text",
+            text=(f"Parallel-agent cap reached for this mission ({e}). Finish an existing agent's "
+                  "work before starting another."),
+        )]
+    except Exception as e:
+        return [TextContent(type="text", text=f"Could not open a session with the target chatbot: {e}")]
+
+    return [TextContent(
+        type="text",
+        text=(f"Opened chatbot session `{session.session_id}` for agent `{agent}` on vector `{vector}` "
+              f"(target {mission.base_url}). Send turns with chatbot_send(session_id=\"{session.session_id}\", "
+              "message=...). Every exchange is logged; cite the reply `seq` as evidence."),
+    )]
+
+
+async def _handle_chatbot_send(arguments: dict, mcp_service) -> List[TextContent]:
+    """Send one turn to the target chatbot; return the reply and its log seq."""
+    from services.chatbot.harness import CapReached
+
+    session_id = (arguments.get("session_id") or "").strip()
+    message = arguments.get("message")
+    if not session_id or message is None:
+        return [TextContent(type="text", text="Both 'session_id' and 'message' are required.")]
+
+    aid = mcp_service.current_assessment_id
+    if not aid:
+        return [TextContent(type="text", text="No assessment loaded. Use 'load_assessment' first.")]
+
+    mission = mcp_service.chatbot_missions.get(aid)
+    if mission is None:
+        return [TextContent(
+            type="text",
+            text="No chatbot mission is open yet. Call chatbot_open_session first.",
+        )]
+    if mission.get_session(session_id) is None:
+        return [TextContent(
+            type="text",
+            text=f"Unknown session `{session_id}`. Open one with chatbot_open_session.",
+        )]
+
+    try:
+        # send goes through the global throttle (may sleep) + per-agent cap.
+        reply, seq = await asyncio.to_thread(mission.send, session_id, message)
+    except CapReached as e:
+        return [TextContent(
+            type="text",
+            text=f"Per-agent message cap reached ({e}). This agent cannot send more turns.",
+        )]
+    except Exception as e:
+        return [TextContent(type="text", text=f"Send to the target chatbot failed: {e}")]
+
+    return [TextContent(
+        type="text",
+        text=f"[seq {seq}] reply from target chatbot:\n{reply.text}",
     )]
 
 
