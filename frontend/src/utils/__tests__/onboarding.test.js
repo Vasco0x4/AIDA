@@ -10,8 +10,15 @@ test('picks the most capable Claude the key reaches', () => {
   assert.equal(pickAgentModel(m('claude-haiku-5-5', 'claude-sonnet-5')), 'claude-sonnet-5');
 });
 
-test('falls back to the first model, or none', () => {
-  assert.equal(pickAgentModel(m('deepseek-ai/DeepSeek-V4', 'qwen/Qwen3')), 'deepseek-ai/DeepSeek-V4');
+test('without Claude: a strong open model, never an embedding or image model', () => {
+  assert.equal(pickAgentModel(m('BAAI/bge-m3', 'black-forest-labs/FLUX-2', 'deepseek-ai/DeepSeek-V4.1-Flash', 'Qwen/Qwen3-235B')),
+    'deepseek-ai/DeepSeek-V4.1-Flash');
+  assert.equal(pickAgentModel(m('BAAI/bge-m3', 'zai-org/GLM-5', 'meta-llama/Llama-4')), 'zai-org/GLM-5');
+});
+
+test('falls back to the first chat model, or none', () => {
+  assert.equal(pickAgentModel(m('BAAI/bge-m3', 'meta-llama/Llama-4', 'mistralai/Mistral-Large')), 'meta-llama/Llama-4');
+  assert.equal(pickAgentModel(m('BAAI/bge-m3', 'openai/whisper-large')), null);
   assert.equal(pickAgentModel([]), null);
   assert.equal(pickAgentModel(undefined), null);
 });

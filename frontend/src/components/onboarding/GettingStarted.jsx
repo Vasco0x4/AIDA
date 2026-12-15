@@ -117,7 +117,7 @@ const ConnectAi = ({ settings, onConnected }) => {
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
         <a href={provider.keysUrl} target="_blank" rel="noopener noreferrer"
           className="inline-flex items-center gap-1 text-primary-600 dark:text-primary-400 hover:underline">
-          Get a {provider.label} key <ExternalLink className="w-3 h-3" />
+          Get a key from {provider.label} <ExternalLink className="w-3 h-3" />
         </a>
         <Link to="/settings?tab=ai" className="text-neutral-500 dark:text-neutral-400 hover:underline">
           Another provider or endpoint: Settings › AI
