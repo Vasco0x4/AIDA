@@ -11,8 +11,10 @@ import { canLaunchOnHost, launchAidaOnHost, launchCommand } from '../../services
  *
  * Agents work in AIDA's own workspaces: an assessment in an Exegol container
  * is first moved to aida-pentest (onChangeContainer opens that dialog).
+ * align: which edge of the button its popovers line up with.
  */
-const OpenInTerminalButton = ({ assessmentName, containerName, onChangeContainer }) => {
+const OpenInTerminalButton = ({ assessmentName, containerName, onChangeContainer, align = 'right' }) => {
+  const edge = align === 'left' ? 'left-0' : 'right-0';
   const [state, setState] = useState('idle'); // idle | opening | opened | manual | exegol
   const inExegol = (containerName || '').startsWith('exegol-');
   const [error, setError] = useState(null);
@@ -86,7 +88,7 @@ const OpenInTerminalButton = ({ assessmentName, containerName, onChangeContainer
       </button>
 
       {state === 'opened' && (
-        <div role="status" className="absolute right-0 top-full mt-2 w-80 flex items-start gap-2 p-3 rounded-lg shadow-xl border border-green-200 dark:border-green-800 bg-green-50 dark:bg-green-900/30 text-xs text-green-800 dark:text-green-300 z-50">
+        <div role="status" className={`absolute ${edge} top-full mt-2 w-80 flex items-start gap-2 p-3 rounded-lg shadow-xl border border-green-200 dark:border-green-800 bg-green-50 dark:bg-green-900/30 text-xs text-green-800 dark:text-green-300 z-50`}>
           <Check className="w-4 h-4 flex-shrink-0" />
           <span>
             Terminal opened. Pick a session or start a new one there. <kbd className="font-mono">Ctrl-b d</kbd> detaches:
@@ -96,7 +98,7 @@ const OpenInTerminalButton = ({ assessmentName, containerName, onChangeContainer
       )}
 
       {state === 'exegol' && (
-        <div role="dialog" aria-label="Open in terminal" className="absolute right-0 top-full mt-2 w-96 p-3 rounded-lg shadow-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/30 text-xs text-amber-800 dark:text-amber-300 z-50">
+        <div role="dialog" aria-label="Open in terminal" className={`absolute ${edge} top-full mt-2 w-96 p-3 rounded-lg shadow-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/30 text-xs text-amber-800 dark:text-amber-300 z-50`}>
           <p className="flex items-start gap-1.5">
             <AlertTriangle className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />
             <span>
@@ -118,7 +120,7 @@ const OpenInTerminalButton = ({ assessmentName, containerName, onChangeContainer
       )}
 
       {state === 'manual' && (
-        <div role="dialog" aria-label="Open in terminal" className="absolute right-0 top-full mt-2 w-96 p-3 rounded-lg shadow-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 z-50">
+        <div role="dialog" aria-label="Open in terminal" className={`absolute ${edge} top-full mt-2 w-96 p-3 rounded-lg shadow-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 z-50`}>
           {error && (
             <p className="mb-2 flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-400">
               <AlertTriangle className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />

@@ -451,9 +451,15 @@ else
     print_setup_code
 fi
 echo
-echo "  Next: create an assessment in the web UI, then launch the agent:"
-echo "    ${BOLD}aida run \"<assessment>\"${NC}        Claude Code inside the assessment's container"
-echo "    ${BOLD}aida --assessment \"<assessment>\"${NC}  or with Claude Code / Codex installed here"
+if [[ "$(setup_required)" == "true" ]]; then
+    echo "  Next: open the web UI and create your account with the setup code."
+    echo "  A guide then walks you through the rest: your AI key, your first"
+    echo "  assessment, and the agent."
+else
+    echo "  Next: create an assessment in the web UI, then launch the agent:"
+    echo "    ${BOLD}aida run \"<assessment>\"${NC}        Claude Code inside the assessment's container"
+    echo "    ${BOLD}aida --assessment \"<assessment>\"${NC}  or with Claude Code / Codex installed here"
+fi
 echo
 echo "  ${DIM}aida status · aida logs · aida stop · aida update · aida doctor${NC}"
 echo
