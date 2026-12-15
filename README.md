@@ -102,9 +102,15 @@ curl -fsSL https://raw.githubusercontent.com/Vasco0x4/AIDA/main/install.sh | bas
 
 Then open **https://localhost:31337**, continue past the self-signed certificate warning, and create your admin account with the **setup code** shown in the terminal. Other machines on your network use `https://<your-ip>:31337`.
 
+The dashboard then shows a **Get started** guide, three steps:
+
+1. **Connect your AI**: pick Anthropic, OpenRouter or DeepInfra, paste your API key, click **Connect**. AIDA checks the key and picks the model.
+2. **Create your first assessment**: a template (web app, API, AI chatbot...), a name, the target you are allowed to test.
+3. **Launch the agent**: **Open in terminal** opens a terminal with Claude Code working on it.
+
 ### Launch the Agent
 
-Pick your model provider in **Settings › AI**, create an assessment, then click **Open in terminal**: Claude Code runs inside the assessment's own container (it only sees that assessment), in a terminal on the AIDA machine. Or from any terminal:
+Once your AI is connected (the guide, or **Settings › AI** for every option), open an assessment and click **Open in terminal**: Claude Code runs inside the assessment's own container (it only sees that assessment), in a terminal on the AIDA machine. Or from any terminal:
 
 ```bash
 # Claude Code inside the assessment's own container — one per assessment, side by side
@@ -117,7 +123,7 @@ aida --assessment "target-corp" --cli codex
 
 The model goes through AIDA's gateway, so the container never holds your provider key. Each session runs in its own tmux session: detach with `Ctrl-b d`, the agent keeps working, and `aida run` re-attaches.
 
-`aida stop` · `aida update` · `aida status` · `aida doctor` when something is off.
+`aida stop` · `aida update` · `aida status` · `aida doctor` when something is off · `aida reset-password` if you are locked out.
 
 ### Define Your Scope
 
@@ -128,6 +134,10 @@ Exclude: brute-force on /login
 ```
 
 > Full setup for all AI clients → [INSTALLATION.md](Docs/INSTALLATION.md)
+
+### Test an AI Chatbot
+
+The **AI Chatbot** template runs an LLM red-team on a chatbot you are allowed to test: put its URL as the target, launch the agent, and it probes prompt injection, data leaks and policy bypasses. Every message sent and every reply is logged and numbered, so each finding cites the exact exchange. To try it safely first, run the fictional demo bot in [`tools/demo-chatbot`](tools/demo-chatbot/README.md).
 
 ---
 
@@ -193,6 +203,7 @@ Built-in `aida-pentest` container (~2 GB, starts automatically). Plug in [Exegol
 | [INSTALLATION.md](Docs/INSTALLATION.md) | Full setup — all AI clients |
 | [USER_GUIDE.md](Docs/USER_GUIDE.md) | Platform usage guide |
 | [MCP_TOOLS.md](Docs/MCP_TOOLS.md) | Agent tool reference |
+| [RESET_PASSWORD.md](Docs/RESET_PASSWORD.md) | Locked out: `aida reset-password` |
 | [ARCHITECTURE.md](Docs/ARCHITECTURE.md) | Technical deep dive |
 
 ---

@@ -83,6 +83,9 @@ longer offered in the web UI. Run them on the AIDA machine with
 | | | `credentials_add(credential_type="ssh", username="...", password="...")` | Store SSH credentials |
 | | `credentials_list` | `credentials_list()` | List all stored credentials |
 | | | `credentials_list(credential_type="bearer_token")` | Filter by credential type |
+| **Chatbot** | `chatbot_open_session` | `chatbot_open_session(agent="atk-roleplay", vector="v-policy-override")` | New conversation with the target chatbot |
+| | `chatbot_send` | `chatbot_send(session_id="...", message="...")` | Send one turn; returns the reply and its log `seq` |
+| | `chatbot_log` | `chatbot_log(session_id="...", from_seq=0)` | Read the numbered conversation log back |
 
 ---
 
@@ -96,6 +99,7 @@ longer offered in the web UI. Run them on the AIDA machine with
 | [Execution](#command-execution) | 3 | Run commands, Python code, HTTP requests in Exegol |
 | [Pentesting](#pentesting-tools) | 5 | Specialized security tools |
 | [Credentials](#credentials-management) | 2 | Store and retrieve creds |
+| [Chatbot](#chatbot-tools) | 3 | Talk to the target chatbot (AI Chatbot assessments) |
 
 ---
 
@@ -593,6 +597,24 @@ The placeholder is automatically replaced with the actual token.
 ### `credentials_list`
 
 List all stored credentials.
+
+---
+
+## Chatbot Tools
+
+Only for assessments made from the **AI Chatbot** template. The target is the assessment's first target domain. Every message to it goes through these tools, never a raw `http_request`, so the whole conversation is logged and numbered.
+
+### `chatbot_open_session`
+
+Opens a fresh conversation and returns a `session_id`. `agent` is the attacker agent's label, `vector` the approved attack vector it tests: both are stamped on every logged line.
+
+### `chatbot_send`
+
+Sends one turn on an open session and returns the chatbot's reply and its log `seq`. Findings cite these `seq` numbers. Sends are throttled to a gentle pace and capped per agent.
+
+### `chatbot_log`
+
+Reads the log back: every message sent and every reply, by `seq`. Filter with `session_id`, page with `from_seq` (and `limit`, 50 by default, 200 at most). The log is kept on the AIDA machine in `backend/logs/assessment-<id>/chatbot/conversation.jsonl` and survives restarts.
 
 ---
 

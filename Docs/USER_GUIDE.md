@@ -19,9 +19,15 @@ Create Assessment → Configure Workspace → Connect AI → Run Tests → Revie
 
 ## Quick Start
 
+On a new AIDA, the dashboard shows a **Get started** guide that does these steps with you: connect your AI, create your first assessment, launch the agent.
+
+### 0. Connect your AI
+
+The agent thinks with an AI model you pay for with your own key. In the guide, pick **Anthropic**, **OpenRouter** or **DeepInfra**, paste the key and click **Connect**: AIDA checks the key with the provider, picks the most capable model it reaches, and turns the provider on. A refused key is not kept. **Settings › AI** has every option: another Anthropic-compatible endpoint, a model per role, the context window, a full compatibility test, and the usage.
+
 ### 1. Create a New Assessment
 
-Click **"New Assessment"** from the sidebar or dashboard.
+Click **"New Assessment"** from the sidebar or dashboard, and pick a template: Web Application, API Security, Infrastructure, Mobile Application, Active Directory, OWASP ASVS, **AI Chatbot**, or Blank.
 
 <img src="../assets/doc/new-assessment-button.png" alt="New Assessment Button" width="33%" />
 
@@ -154,7 +160,13 @@ For infrastructure assessments, it's recommended to run long scans beforehand an
 
 ### Connect Your AI
 
-Launch AIDA with your preferred AI client:
+Open the assessment and click **Open in terminal**: a terminal opens on the AIDA machine with Claude Code working on the assessment, in the assessment's own container. Detach with `Ctrl-b d`: the agent keeps working, and the button opens it again. The same from any terminal on the AIDA machine:
+
+```bash
+aida run "Acme Corp Pentest"
+```
+
+Or with an AI CLI installed on this machine:
 
 ```bash
 # Launch Claude Code (default)
@@ -167,7 +179,7 @@ python3 aida.py --assessment "Acme Corp Pentest" --cli codex
 python3 aida.py --assessment "Acme Corp Pentest" --cli kimi
 ```
 
-The CLI injects the preprompt and loads the assessment context automatically. Then tell the AI:
+The assessment is loaded for the agent at start. Then tell it what to do, for example:
 
 ```
 Load assessment 'Acme Corp Pentest'
@@ -180,6 +192,12 @@ The AI receives:
 - Command history from previous sessions
 - Credential placeholders for authenticated testing
 - Context documents (if uploaded)
+
+### AI Chatbot assessments
+
+Created from the **AI Chatbot** template, the assessment's first target is the chatbot's URL. The agent then runs an LLM red-team: it plans the attack vectors and asks you to approve them, then tests prompt injection, system-prompt and data leaks, and policy bypasses, at a gentle pace. It talks to the chatbot only through `chatbot_open_session` / `chatbot_send`: every message and every reply is logged with a number (`seq`), in `backend/logs/assessment-<id>/chatbot/conversation.jsonl` on the AIDA machine, and each finding cites the exact exchanges. The log is never committed to git.
+
+Test only a chatbot you are allowed to test. To see how it works first, run the fictional demo bot in [`tools/demo-chatbot`](../tools/demo-chatbot/README.md).
 
 ### Running Commands
 

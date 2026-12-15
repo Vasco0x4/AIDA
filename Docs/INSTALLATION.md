@@ -77,6 +77,9 @@ git clone https://github.com/Vasco0x4/AIDA.git ~/AIDA
 
    To get rid of the warning on this machine, run `aida trust`.
 3. Create the admin account. AIDA asks for the **setup code** printed by the installer: since the UI is reachable from your network, the code makes sure nobody else creates the admin account before you. Lost it? `aida status` shows it again.
+4. The dashboard shows a **Get started** guide: connect your AI (pick a provider, paste your API key, **Connect**: AIDA checks the key and picks the model), create your first assessment, launch the agent with **Open in terminal**. It stays until the three steps are done; **Hide this guide** removes it.
+
+Forgot your password? On the AIDA machine, run `aida reset-password` ([details](RESET_PASSWORD.md)).
 
 > AIDA is meant for your machine and your local network. Do not expose it on the internet.
 
@@ -94,6 +97,8 @@ git clone https://github.com/Vasco0x4/AIDA.git ~/AIDA
 | `aida update` | Get the latest version and restart |
 | `aida doctor` | Check the installation and explain what is wrong |
 | `aida trust` | Trust AIDA's certificate on this machine |
+| `aida run "<assessment>"` | Run the agent on an assessment, in its own container |
+| `aida reset-password [user]` | Set a new password when you are locked out |
 
 `./start.sh`, `./stop.sh` and `./restart.sh` in the AIDA folder do the same as `aida start`, `aida stop` and `aida restart`.
 
@@ -115,7 +120,7 @@ In every case, first create an assessment in the web UI.
 
 Each assessment gets its **own container** with **Claude Code inside it**. Claude's own Bash and file tools, and the AIDA `execute()` / `python_exec()` / `http_request()` tools, all run in the same sandbox: nothing executes on your host. `aida-runner`, the only AIDA component allowed to create containers, makes it from a fixed template.
 
-Claude reaches the model through AIDA's LLM gateway: first pick a provider and save its key in **Settings › AI** (Anthropic, OpenRouter, DeepInfra or any Anthropic-compatible endpoint). The container never holds the key. Every call is counted in **Settings › AI › Usage**; nothing caps it.
+Claude reaches the model through AIDA's LLM gateway: first connect a provider, from the dashboard's **Get started** guide (paste the key, **Connect**) or in **Settings › AI**, which has every option (Anthropic, OpenRouter, DeepInfra or any Anthropic-compatible endpoint, models per role, context window). The container never holds the key. Every call is counted in **Settings › AI › Usage**; nothing caps it.
 
 **From the web UI:** open the assessment and click **Open in terminal**. A terminal opens on the AIDA machine with `aida run "<assessment>"`: pick one of the assessment's sessions or start a new one. If the button can't open a terminal (the UI is opened from another machine, or the AIDA helper isn't running), it shows the command to copy instead.
 
@@ -198,7 +203,7 @@ aida                                            # pick the assessment from a lis
 
 `aida --assessment ...` is the same as `python3 aida.py --assessment ...` run from the AIDA folder.
 
-The first launch asks for your AIDA username and password, then stores a long-lived API key in `.aida/api-key` (`chmod 600`, valid 1 year) that later launches and the MCP server reuse. Delete that file to log in again. For scripts and CI, set `AIDA_TOKEN` instead.
+On the machine running AIDA, no password is asked: `aida` signs in as the first admin through the backend container (anyone who can run `docker exec` there already controls AIDA). Set `AIDA_NO_LOCAL_AUTH=1` to turn this off. Elsewhere, the first launch asks for your AIDA username and password. Either way a long-lived API key is stored in `.aida/api-key` (`chmod 600`, valid 1 year) that later launches and the MCP server reuse. Delete that file to sign in again. For scripts and CI, set `AIDA_TOKEN` instead.
 
 **Common options**
 
