@@ -1,111 +1,73 @@
 # Reset a Forgotten Password
 
-AIDA does **not** ship with an email-based password reset flow. Since the
-platform is designed to run locally and the operator already has shell
-access to the host, password resets are handled through a single
-`docker compose exec` command. This is the same pattern used by GitLab
-(`gitlab-rake`), Grafana (`grafana-cli`) and Jenkins (XML edit) — it is
-deliberate, not a missing feature.
+AIDA has no email-based reset: it runs locally and whoever runs it already has
+shell access to the host. Recovery is one command.
 
-> **Who should use this page?** Only the admin who has lost their own
-> password and has no other admin to help. For every other case, an
-> existing admin can reset any user's password from the **Users** page in
-> the web UI.
+> If you are **already logged in as an admin**, you don't need this page — reset
+> any user's password from the **Users** page in the web UI.
 
----
+## The easy way
 
-## Reset the admin password
+```bash
+aida reset-password
+```
 
-Run from the project root, where `docker-compose.yml` lives:
+If there is only one account, it resets that one, prints a temporary password,
+and forces a change at the next login. When several accounts exist it lists them
+so you know what to pass, then:
+
+```bash
+aida reset-password <username>
+```
+
+## If the `aida` command isn't on your PATH
+
+Run the same thing through Docker, from the project root (where
+`docker-compose.yml` lives). This resets the **first** account, whatever it is
+named — no need to guess `admin`:
 
 ```bash
 docker compose exec backend python -c "
+import secrets, string
 from auth import hash_password
 from database import SessionLocal
 from models.user import User
 db = SessionLocal()
-u = db.query(User).filter(User.username == 'admin').first()
-u.hashed_password = hash_password('TempPass123')
-u.must_change_password = True
-db.commit()
-print('OK — admin password reset, must change on next login')
+u = db.query(User).order_by(User.id).first()
+if u is None:
+    print('No account exists yet - create one with the setup code (aida status).')
+else:
+    temp = 'Aida-' + ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(10))
+    u.hashed_password = hash_password(temp)
+    u.must_change_password = True
+    db.commit()
+    print('Reset', repr(u.username), '-> temporary password:', temp)
 "
 ```
 
-Replace `'TempPass123'` with the temporary password you want to use
-(7 characters minimum). The user will be **forced to change it** the
-next time they log in via the web UI.
-
----
-
-## Reset another user's password
-
-Replace `'admin'` with the target username:
-
-```bash
-docker compose exec backend python -c "
-from auth import hash_password
-from database import SessionLocal
-from models.user import User
-db = SessionLocal()
-u = db.query(User).filter(User.username == 'alice').first()
-u.hashed_password = hash_password('TempPass123')
-u.must_change_password = True
-db.commit()
-print('OK — password reset')
-"
-```
-
-If the user does not exist, `u` will be `None` and the script will raise
-`AttributeError: 'NoneType' object has no attribute 'hashed_password'`.
-That's the signal you typed the wrong username.
-
----
+To target a specific user instead of the first one, replace
+`.order_by(User.id).first()` with `.filter(User.username == 'alice').first()`.
 
 ## List all users
 
-Useful when you can't remember the exact username spelling:
+Useful when you can't remember the exact spelling of a username:
 
 ```bash
-docker compose exec postgres psql -U aida -d aida_assessments \
-    -c "SELECT id, username, role, is_active, must_change_password FROM users;"
+docker compose exec backend python -c "
+from database import SessionLocal
+from models.user import User
+for u in SessionLocal().query(User).order_by(User.id).all():
+    print(u.id, u.username, 'active=%s must_change=%s' % (u.is_active, u.must_change_password))
+"
 ```
 
----
+## Why no email reset?
 
-## Promote a user to admin
+- AIDA has no SMTP and runs on a single host; the `email` field is optional.
+- Anyone who can run `docker compose exec` already has host access and can read
+  the database, so a shell-based reset adds no new attack surface.
+- A token table, expiry, rate limiting and secure delivery would be far more
+  code, with no benefit on a local tool.
 
-If your only admin is locked out and you don't want to use it, you can
-promote any other existing user to admin and use that account instead:
-
-```bash
-docker compose exec postgres psql -U aida -d aida_assessments \
-    -c "UPDATE users SET role='admin' WHERE username='alice';"
-```
-
----
-
-## Re-activate a disabled account
-
-```bash
-docker compose exec postgres psql -U aida -d aida_assessments \
-    -c "UPDATE users SET is_active=true WHERE username='alice';"
-```
-
----
-
-## Why not a reset link by email?
-
-- AIDA has no SMTP configuration and is designed to run on a single host.
-- The `email` field on a user account is **optional** — most users won't
-  have one.
-- Implementing a token table, expiration, rate limiting and secure
-  delivery would be significantly more code than this one-liner, with no
-  tangible benefit on a self-hosted local tool.
-- Anyone who can `docker compose exec` already has root on the host. If
-  they can run docker, they can already read the database. Resetting a
-  password adds no new attack surface.
-
-If you ever expose AIDA behind a real domain (which is **not**
-recommended), you should put it behind your own SSO / reverse-proxy
-authentication rather than building an email reset flow on top.
+If you ever put AIDA behind a real domain (not recommended), front it with your
+own SSO / reverse-proxy authentication instead of adding an email reset flow.

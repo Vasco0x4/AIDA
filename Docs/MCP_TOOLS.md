@@ -18,7 +18,7 @@ AIDA exposes tools through the Model Context Protocol (MCP). These tools give AI
 
 ## Transport: stdio vs HTTP
 
-AIDA ships two transports. stdio is the default and spawns the MCP server as a local subprocess. HTTP (Streamable HTTP, spec 2025-11-25) is optional and lets remote clients connect with a Bearer API key.
+AIDA ships two transports. stdio spawns the MCP server as a local subprocess for an AI CLI on this machine. HTTP (Streamable HTTP) is what `aida run` agent containers use.
 
 ### stdio (default)
 
@@ -28,78 +28,22 @@ python3 aida.py --assessment "my-target"
 
 Generates `.aida/mcp-config.json` pointing at the backend venv's Python. No network exposure — the AI client and MCP server share stdin/stdout.
 
-### HTTP (optional, remote-capable)
+### HTTP (agent containers)
 
-1. Open AIDA → Settings → **MCP Access**.
-2. Toggle **Enable HTTP MCP transport**.
-3. Pick a network policy: **localhost** for clients on the AIDA machine, **LAN** for clients on other machines (they connect through the web UI's HTTPS port).
-4. Click **Create API key**, copy the value shown once.
-5. Paste the generated snippet into your MCP client's config. For Claude Code:
+`aida run` agents reach the MCP server over HTTP at `/mcp`, with a key the
+backend mints for each agent container. The key is bound to one assessment
+and works only from private addresses. Nothing to set up: the backend creates
+the key with the container and revokes it with the container or the
+assessment.
 
-Each API key gets its own MCP context on the server (the loaded assessment, the
-backend identity): give each client its own key, so loading an assessment in one
-client never changes another's. The keys of agent containers are additionally
-bound to one assessment.
+Connecting other MCP clients (Claude Desktop, Cursor...) over HTTP is no
+longer offered in the web UI. Run them on the AIDA machine with
+`aida --assessment` (stdio, above) instead.
 
-The endpoint is reachable at two URLs:
-
-| From | URL | Network policy |
-|------|-----|----------------|
-| The AIDA machine | `http://localhost:8000/mcp` (backend, plain HTTP on loopback) | localhost |
-| Another machine | `https://<AIDA_IP>:31337/mcp` (through Caddy, self-signed certificate) | LAN |
-
-```bash
-# On the AIDA machine
-claude mcp add --transport http aida http://localhost:8000/mcp \
-  --header "Authorization: Bearer aida_sk_..."
-
-# From another machine — use the Network address shown by `aida status`
-claude mcp add --transport http aida https://192.168.1.42:31337/mcp \
-  --header "Authorization: Bearer aida_sk_..."
-```
-
-Node-based clients (Claude Code, Codex...) reject the self-signed certificate
-until they trust AIDA's CA: copy `.aida/aida-local-ca.crt` from the AIDA
-machine (created by `aida trust`) and set
-`NODE_EXTRA_CA_CERTS=/path/to/aida-local-ca.crt` before starting the client.
-
-In a client's `mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "aida": {
-      "url": "https://192.168.1.42:31337/mcp",
-      "headers": { "Authorization": "Bearer aida_sk_..." }
-    }
-  }
-}
-```
-
-The CLI launcher can emit the HTTP config for you:
-
-```bash
-python3 aida.py --http http://localhost:8000/mcp --mcp-api-key aida_sk_...
-```
-
-For OpenAI Codex CLI, AIDA configures this automatically when launched with
-`--cli codex`. To register the HTTP server directly in Codex:
-
-```bash
-export AIDA_MCP_API_KEY="aida_sk_..."
-codex mcp add aida --url http://localhost:8000/mcp \
-  --bearer-token-env-var AIDA_MCP_API_KEY
-```
-
-### Security
-
-- **Default off.** The `/mcp` route returns 503 until an admin enables it.
-- **Keys are bcrypt-hashed** at rest; the plaintext is shown exactly once on creation.
-- **Revocation is instant** via the Settings UI.
-- **Network policy** is enforced at the application layer even when the socket binds to 0.0.0.0.
-- **TLS for remote clients.** Other machines reach `/mcp` through Caddy over HTTPS
-  (`https://<host>:31337/mcp`). `http://localhost:8000/mcp` is plain HTTP, which is fine
-  because that traffic never leaves the AIDA machine.
+- **Keys are bcrypt-hashed** at rest.
+- **Agent keys only see their assessment** (the MCP server is pinned to it).
+- **The `/mcp` route answers 503 to any other key** unless an admin turns the
+  `mcp_http_enabled` platform setting on (off by default).
 
 ---
 

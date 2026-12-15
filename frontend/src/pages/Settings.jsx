@@ -18,14 +18,12 @@ import {
   Sun,
   FolderOpen,
   Bell,
-  Key,
   Cpu,
 } from '../components/icons';
 import apiClient from '../services/api';
 import workspaceService from '../services/workspaceService';
 import notificationService from '../services/notificationService';
 import { useTheme } from '../contexts/ThemeContext';
-import McpAccessSection from '../components/common/McpAccessSection';
 import AiSettingsSection from '../components/settings/AiSettingsSection';
 import { useSetting } from '../hooks/useSetting';
 
@@ -42,7 +40,7 @@ const Settings = () => {
   const [searchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState(() => {
     const tab = searchParams.get('tab');
-    return ['general', 'ai', 'tools', 'notifications', 'mcp', 'about'].includes(tab) ? tab : 'general';
+    return ['general', 'ai', 'tools', 'notifications', 'about'].includes(tab) ? tab : 'general';
   });
   const [systemStatus, setSystemStatus] = useState({
     backend: { status: 'checking', latency: 0, version: '' },
@@ -517,7 +515,6 @@ const Settings = () => {
     { id: 'ai', label: 'AI', icon: Cpu },
     { id: 'tools', label: 'Tools', icon: Terminal },
     { id: 'notifications', label: 'Notifications', icon: Bell },
-    { id: 'mcp', label: 'MCP Access', icon: Key },
     { id: 'about', label: 'About', icon: Info }
   ];
 
@@ -1404,7 +1401,6 @@ const Settings = () => {
         {activeTab === 'ai' && <AiSettingsSection />}
 
         {/* TAB: MCP ACCESS */}
-        {activeTab === 'mcp' && <McpAccessSection />}
 
         {/* TAB 4: ABOUT */}
         {activeTab === 'about' && (

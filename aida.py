@@ -41,10 +41,14 @@ def ensure_cli_dependencies():
     if not VENV_DIR.exists():
         print(f"📦 Creating virtual environment at {VENV_DIR}...", file=sys.stderr)
         try:
-            subprocess.run([sys.executable, "-m", "venv", str(VENV_DIR)], check=True, capture_output=True)
+            subprocess.run([sys.executable, "-m", "venv", str(VENV_DIR)],
+                           check=True, capture_output=True, text=True)
         except subprocess.CalledProcessError as e:
-            print(f"❌ Failed to create venv: {e}", file=sys.stderr)
-            print("💡 Install dependencies manually: pip install -r requirements.txt", file=sys.stderr)
+            print("❌ Failed to create the virtual environment.", file=sys.stderr)
+            if e.stderr:
+                print(e.stderr.rstrip(), file=sys.stderr)
+            print(f"💡 Create it yourself, then re-run:\n"
+                  f"   {sys.executable} -m venv {VENV_DIR}", file=sys.stderr)
             sys.exit(1)
         
         # Update python_bin to use new venv
@@ -55,14 +59,19 @@ def ensure_cli_dependencies():
         print(f"📥 Installing from {REQUIREMENTS_FILE.name}...", file=sys.stderr)
         try:
             subprocess.run(
-                [python_bin, "-m", "pip", "install", "--quiet", "-r", str(REQUIREMENTS_FILE)],
+                [python_bin, "-m", "pip", "install", "-r", str(REQUIREMENTS_FILE)],
                 check=True,
-                capture_output=True
+                capture_output=True,
+                text=True,
             )
             print("✅ Dependencies installed successfully", file=sys.stderr)
         except subprocess.CalledProcessError as e:
-            print(f"❌ Failed to install dependencies: {e}", file=sys.stderr)
-            print("💡 Try manually: pip install click httpx rich", file=sys.stderr)
+            print("❌ Failed to install the CLI dependencies (click, httpx, rich).", file=sys.stderr)
+            for stream in (e.stdout, e.stderr):   # pip's real reason is in here
+                if stream:
+                    print(stream.rstrip(), file=sys.stderr)
+            print(f"\n💡 Install them yourself, then re-run:\n"
+                  f"   {python_bin} -m pip install -r {REQUIREMENTS_FILE}", file=sys.stderr)
             sys.exit(1)
     
     # If we installed in venv, we need to re-execute with that Python
@@ -414,7 +423,7 @@ def _validate_token(backend_url: str, token: str) -> bool:
         return r.status_code == 200
     except httpx.ConnectError:
         console.print("[red]✗ Cannot reach backend — is it running?[/red]\n")
-        console.print("  → [cyan]docker-compose up -d[/cyan]\n")
+        console.print("  → [cyan]aida start[/cyan]\n")
         sys.exit(1)
 
 
@@ -441,7 +450,7 @@ def _do_login(backend_url: str) -> str:
             sys.exit(1)
     except httpx.ConnectError:
         console.print("[red]✗ Cannot reach backend — is it running?[/red]\n")
-        console.print("  → [cyan]docker-compose up -d[/cyan]\n")
+        console.print("  → [cyan]aida start[/cyan]\n")
         sys.exit(1)
 
 
@@ -460,6 +469,49 @@ def _fetch_api_key(backend_url: str, session_token: str) -> Optional[str]:
     return None
 
 
+def _local_trust_token() -> Optional[str]:
+    """Mint an API token straight from the backend container, no password.
+
+    Whoever can `docker exec` into aida_backend can already read the database
+    and reset any password (Docs/RESET_PASSWORD.md), so asking them for a
+    password adds friction, not security — and it was asked again in the
+    terminal that "Open in terminal" opens, right after signing in on the web.
+    The token is for the first active admin (agent sessions need an admin).
+    Returns None when AIDA runs on another machine (no such container here):
+    then the usual login applies. AIDA_NO_LOCAL_AUTH=1 turns this off.
+    """
+    if os.getenv("AIDA_NO_LOCAL_AUTH"):
+        return None
+    script = (
+        "from database import SessionLocal\n"
+        "from models.user import User\n"
+        "from auth import create_api_token\n"
+        "db = SessionLocal()\n"
+        "u = (db.query(User).filter(User.role == 'admin', User.is_active.is_(True))\n"
+        "     .order_by(User.id).first())\n"
+        "print('TOKEN|%s|%s' % (u.username, create_api_token(u.id, u.username)) if u else 'NO_ADMIN')\n"
+    )
+    container = os.getenv("AIDA_BACKEND_CONTAINER", "aida_backend")
+    try:
+        result = subprocess.run(["docker", "exec", "-i", container, "python", "-"],
+                                input=script, capture_output=True, text=True, timeout=30)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    for line in result.stdout.splitlines():
+        if line.startswith("TOKEN|"):
+            _, username, token = line.split("|", 2)
+            console.print(f"[green]✓[/green] Signed in as [cyan]{username}[/cyan] "
+                          "[dim](AIDA runs on this machine: no password needed)[/dim]")
+            return token.strip()
+        if line.strip() == "NO_ADMIN":
+            console.print("[yellow]⚠ No admin account yet — create it in the web UI first "
+                          "(the setup code: [cyan]aida status[/cyan]).[/yellow]\n")
+            sys.exit(1)
+    return None
+
+
 def authenticate(backend_url: str) -> str:
     """Return a valid token for backend API calls.
 
@@ -467,7 +519,8 @@ def authenticate(backend_url: str) -> str:
       1. AIDA_TOKEN env var (CI / scripting)
       2. .aida/api-key  — long-lived (1 year), never prompts once set
       3. .aida/session  — 24h token from a previous login
-      4. Interactive login → issues api-key stored in .aida/api-key
+      4. AIDA runs on this machine → token minted locally, no password
+      5. Interactive login → issues api-key stored in .aida/api-key
     """
     # 1. Env var override (CI / scripting)
     token = os.getenv("AIDA_TOKEN")
@@ -494,7 +547,13 @@ def authenticate(backend_url: str) -> str:
     if token:
         SESSION_FILE.unlink(missing_ok=True)
 
-    # 4. Interactive login — first time or after key revocation
+    # 4. AIDA runs on this machine: no password (see _local_trust_token)
+    api_key = _local_trust_token()
+    if api_key and _validate_token(backend_url, api_key):
+        _write_file_token(API_KEY_FILE, api_key)
+        return api_key
+
+    # 5. Interactive login — AIDA runs elsewhere, or AIDA_NO_LOCAL_AUTH is set
     session_token = _do_login(backend_url)
     api_key = _fetch_api_key(backend_url, session_token)
     if api_key:
@@ -599,7 +658,7 @@ def resolve_workspace(assessment_name: str, backend_url: str, token: str = "") -
             console.print("\n[red]✗ Failed to connect to AIDA backend[/red]\n")
             console.print("[yellow]Troubleshooting:[/yellow]")
             console.print("  1. Check: [cyan]docker-compose ps[/cyan]")
-            console.print("  2. Start: [cyan]docker-compose up -d[/cyan]")
+            console.print("  2. Start: [cyan]aida start[/cyan]")
             console.print("  3. Test:  [cyan]curl http://localhost:8000/health[/cyan]\n")
             sys.exit(1)
 
@@ -782,7 +841,7 @@ def main(assessment, model, permission_mode, preprompt, base_url, api_key, no_mc
         except httpx.ConnectError:
             console.print("[red]✗ Failed to connect to AIDA backend[/red]")
             console.print("\nStart the backend:")
-            console.print("  → [cyan]docker-compose up -d[/cyan]\n")
+            console.print("  → [cyan]aida start[/cyan]\n")
             sys.exit(1)
         except (httpx.ReadError, httpx.WriteError, httpx.PoolTimeout, httpx.ConnectTimeout, httpx.ReadTimeout) as e:
             console.print(f"[red]✗ Backend connection dropped: {e}[/red]")
@@ -1390,7 +1449,11 @@ def _agent_api_failure(exc: AgentApiError, assessment_name: str) -> None:
                           "then [cyan]aida restart[/cyan] if aida_runner is down")
         console.print()
     elif exc.code in ("llm_not_configured", "invalid_model"):
-        console.print(f"[red]✗ {exc.message}[/red]  → Settings › AI in the web UI\n")
+        port_file = AIDA_ROOT / ".aida" / "port"   # start.sh writes it for a custom port
+        port = os.getenv("AIDA_PORT") or (port_file.read_text().strip() if port_file.exists() else "31337")
+        console.print(f"[red]✗ {exc.message}[/red]")
+        console.print(f"  Add your API key in Settings › AI, then run this again:\n"
+                      f"  → [cyan]https://localhost:{port}/settings?tab=ai[/cyan]\n")
     elif exc.status == 404 and not exc.code:
         console.print("[red]✗ This AIDA backend has no agent session routes yet[/red]  → [cyan]aida update[/cyan]\n")
     elif exc.status == 403:

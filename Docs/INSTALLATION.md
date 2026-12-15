@@ -171,7 +171,7 @@ If the image can't be downloaded (offline, a fork without published images), `ai
 
 - Agents work in AIDA's own workspaces. An assessment created in an Exegol container is refused: click its container name on the assessment page to move it to `aida-pentest` first (the files already in Exegol are not copied).
 - `agent` keys work even when HTTP MCP is disabled in Settings, and are accepted from private addresses only (`lan` policy): that's how the container reaches the backend. The backend mints one when it makes the container and revokes the previous one; deleting the assessment deletes its keys.
-- Other HTTP MCP clients also get their own context per API key: give each client its own key (Settings → MCP Access).
+- External HTTP MCP clients are no longer set up from the web UI: use `aida --assessment` (below) for an AI CLI on this machine.
 
 ### AI CLI on this machine
 
