@@ -54,7 +54,7 @@ export const openFolderOnHost = async (path) => {
         return response.data;
     } catch (error) {
         if (error.code === 'ECONNREFUSED' || error.code === 'ERR_NETWORK') {
-            throw new Error('Host helper not running. Start it with: python3 tools/helper.py');
+            throw new Error('The AIDA helper is not running: run `aida restart` on the AIDA machine.');
         }
         throw error;
     }

@@ -7,7 +7,7 @@
 #   aida run | shell | ps | rm | stop <assessment>
 #       per-assessment agent containers (aida.py)
 #   aida --assessment <name> [...]
-#       classic launcher for an AI CLI installed on this machine (aida.py)
+#       legacy launcher for an AI CLI installed on this machine (aida.py, unsupported)
 # ==============================================================================
 
 set -euo pipefail
@@ -45,8 +45,7 @@ ${BOLD}Agent${NC}
   aida shell <assessment> Open a shell in that container
   aida ps                 List agent containers
   aida stop <assessment>  Stop an agent container
-  aida --assessment <name> [--cli codex|kimi|qwen]
-                          Use an AI CLI installed on this machine
+  aida rm <assessment>    Remove it (the workspace is kept)
 
 Docs: https://github.com/Vasco0x4/AIDA/blob/main/Docs/INSTALLATION.md
 EOF

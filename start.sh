@@ -456,9 +456,8 @@ if [[ "$(setup_required)" == "true" ]]; then
     echo "  A guide then walks you through the rest: your AI key, your first"
     echo "  assessment, and the agent."
 else
-    echo "  Next: create an assessment in the web UI, then launch the agent:"
-    echo "    ${BOLD}aida run \"<assessment>\"${NC}        Claude Code inside the assessment's container"
-    echo "    ${BOLD}aida --assessment \"<assessment>\"${NC}  or with Claude Code / Codex installed here"
+    echo "  Next: open an assessment in the web UI and click Open in terminal, or run:"
+    echo "    ${BOLD}aida run \"<assessment>\"${NC}   Claude Code inside the assessment's container"
 fi
 echo
 echo "  ${DIM}aida status · aida logs · aida stop · aida update · aida doctor${NC}"

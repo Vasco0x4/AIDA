@@ -235,7 +235,7 @@ const GettingStarted = ({ assessments, onCreateAssessment }) => {
             <div className="space-y-2">
               <p className="text-xs text-neutral-600 dark:text-neutral-400">
                 A terminal opens with the agent working on <span className="font-medium">{latest.name}</span>.
-                Talk to it there: it explains what it does and asks before anything risky.
+                Tell it what to test there: it works on its own inside the assessment&apos;s container and records what it finds here.
               </p>
               <div className="flex">
                 <OpenInTerminalButton assessmentName={latest.name} containerName={latest.container_name} align="left" />
