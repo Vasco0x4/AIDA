@@ -157,8 +157,11 @@ case "$(env_value POSTGRES_PASSWORD backend/.env)" in
     ""|aida|aida_secure_password_change_me)
         set_env_value POSTGRES_PASSWORD "$(random_string 48 'A-Za-z0-9')" backend/.env
         log "Generated a random database password (backend/.env)"
-        hint "AIDA versions before 1.2 expect the old one: to go back to one, see" \
-             "\"Going back to an older version\" in Docs/INSTALLATION.md" ;;
+        # Only an existing database (an upgrade) knows the old password.
+        if docker volume inspect aida_postgres_data >/dev/null 2>&1; then
+            hint "AIDA versions before 1.2 expect the old one: to go back to one, see" \
+                 "\"Going back to an older version\" in Docs/INSTALLATION.md"
+        fi ;;
 esac
 # AIDA always uses its own Postgres (aida_postgres), through a Unix socket.
 case "$(env_value POSTGRES_HOST backend/.env)" in
