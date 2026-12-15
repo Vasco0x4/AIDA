@@ -6,17 +6,23 @@ Technical deep dive into how AIDA works under the hood.
 
 ## System Overview
 
-AIDA is a multi-layer platform connecting AI assistants to pentesting environments:
+AIDA is a multi-layer platform that runs a Claude Code agent inside each assessment's own pentesting container:
 
 ![System Overview](../assets/doc/system-overview.png)
 
 ---
 
-## MCP Protocol Flow
+## From the browser to the agent
 
-How commands flow from AI to Exegol:
+1. In the browser, the user opens an assessment and clicks **Open in terminal**.
+2. The host helper (`tools/helper.py`, started by `aida start`) opens a terminal running `aida run "<assessment>"`.
+3. `aida run` asks the backend for the agent container. The backend asks `aida-runner`, which creates or starts `aida-agent-<id>` from a fixed template.
+4. Claude Code runs inside that container, in a tmux session. It calls:
+   - the backend's `/llm` gateway for the model (the provider key stays in the backend; the container only has a per-session token);
+   - the backend's `/mcp` for AIDA's tools, with an agent key pinned to the assessment.
+5. `execute()`, `python_exec()` and `http_request()` run in the same container as Claude's own Bash.
 
-// TODO: Add MCP Protocol Flow Diagram
+The backend never has the Docker socket: only `aida-runner` does. The runner gives the backend a limited Docker API (list, inspect, start and exec in the pentest and agent containers; no container creation).
 
 ---
 

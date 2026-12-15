@@ -63,7 +63,7 @@ for u in SessionLocal().query(User).order_by(User.id).all():
 
 ## Why no email reset?
 
-- AIDA has no SMTP and runs on a single host; the `email` field is optional.
+- AIDA has no email password reset and runs on a single host; the `email` field is optional.
 - Anyone who can run `docker compose exec` already has host access and can read
   the database, so a shell-based reset adds no new attack surface.
 - A token table, expiry, rate limiting and secure delivery would be far more

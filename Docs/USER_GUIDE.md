@@ -166,24 +166,15 @@ Open the assessment and click **Open in terminal**: a terminal opens on the AIDA
 aida run "Acme Corp Pentest"
 ```
 
-Or with an AI CLI installed on this machine:
-
-```bash
-# Launch Claude Code (default)
-python3 aida.py --assessment "Acme Corp Pentest"
-
-# Auto-detect or select a specific CLI
-python3 aida.py --assessment "Acme Corp Pentest" --cli auto
-python3 aida.py --assessment "Acme Corp Pentest" --cli claude
-python3 aida.py --assessment "Acme Corp Pentest" --cli codex
-python3 aida.py --assessment "Acme Corp Pentest" --cli kimi
-```
-
-The assessment is loaded for the agent at start. Then tell it what to do, for example:
+On the AIDA machine no password is asked. The assessment is pinned to the agent and already loaded: just tell it what to do, for example:
 
 ```
-Load assessment 'Acme Corp Pentest'
+Start the pentest on https://app.example.com
+Scope: app.example.com and its API
+Exclude: denial of service, brute-force on /login
 ```
+
+The lead agent splits the work into missions and runs worker subagents in parallel, then merges their findings into the assessment.
 
 The AI receives:
 - Assessment metadata (scope, targets, objectives)
@@ -201,7 +192,7 @@ Test only a chatbot you are allowed to test. To see how it works first, run the 
 
 ### Running Commands
 
-The AI executes commands directly in the pentesting container:
+The AI executes commands directly in the assessment's container:
 
 **Example commands:**
 ```bash
@@ -256,7 +247,9 @@ Notes: Found in config.js, expires 2026-02-28
 
 ## Command Approval System
 
-For security and control, AIDA supports three command approval modes:
+For security and control, AIDA supports three command approval modes. Set them on **Commands › Command Approval**.
+
+They cover AIDA's execution tools only: `execute()`, `python_exec()` and `http_request()` (`scan()` runs through `execute()`). Claude Code's own Bash is not approval-gated: it runs without prompts inside the assessment's sandboxed container, and every command is logged afterwards on the **Commands** page.
 
 ![Command Approval Settings](../assets/doc/command-approval-modes.png)
 
@@ -278,15 +271,15 @@ In **Filtered** mode, specify dangerous keywords that trigger approval.
 
 **⚠️ Important:** Enable browser notifications!
 
-When a command requires approval:
+When an `execute()`, `python_exec()` or `http_request()` call requires approval:
 1. Browser notification appears
 2. Popup shows command details
 3. You approve or reject
 4. Unapproved commands timeout after 30 seconds (by default) *
 
-**Without notifications enabled, commands will timeout!**
+**Without notifications enabled, these commands will timeout!**
 
-*Configure in **Settings → Command Execution**.
+*Configure the approval timeout and the command timeout in **Settings › General › Command Settings**.
 
 ---
 
@@ -383,27 +376,30 @@ Folders help maintain organization across multiple concurrent assessments.
 
 ### Platform Settings
 
-**Backend Configuration:**
-- API URL (default: `http://localhost:8000/api`)
-- Container management (Exegol)
-- Database connection
-
-**Command Execution:**
-- Approval mode (Open/Filtered/Closed)
+**Commands › Command Approval:**
+- Approval mode (Open/Filtered/Closed), for `execute()`, `python_exec()` and `http_request()`
 - Dangerous keywords (for Filtered mode)
-- Command timeout duration
-- Output length limits
+
+**Settings › General › Command Settings:**
+- Command timeout
+- Approval timeout
+- Command history limit
+- Output max length, per tool
+
+**Settings › AI:** provider, models, context window, usage.
 
 **UI Preferences:**
 - Theme (light/dark)
 
 ### Pentesting Container
 
-AIDA manages the pentesting container automatically:
-- **aida-pentest** (default): `docker exec -it aida-pentest bash`
-- **Exegol** (if selected): `docker exec -it exegol-aida /bin/zsh`
+Each assessment's agent runs in its own container, `aida-agent-<id>`, built on AIDA's `aida-pentest` image. To open a shell in it:
 
-Container name and workspace mount are configurable in **Settings → Container**.
+```bash
+aida shell "Acme Corp Pentest"
+```
+
+**Settings › Tools** shows the workspace path and opens the workspace folder.
 
 ---
 
@@ -415,11 +411,11 @@ Container name and workspace mount are configurable in **Settings → Container*
 2. **Upload context docs** - API docs, architecture diagrams
 3. **Pre-run long scans** - Import nmap, nuclei results
 4. **Configure credentials** - Add known test accounts
-5. **Set approval mode** - Choose appropriate command control
+5. **Set approval mode** - Controls AIDA's `execute()`, `python_exec()` and `http_request()` tools (Claude's own Bash is logged, not gated)
 
 ### During Assessment
 
-1. **Enable notifications** - For command approvals
+1. **Enable notifications** - If the approval mode is Filtered or Closed
 2. **Monitor command history** - Check AI decision-making
 
 ---
@@ -428,7 +424,7 @@ Container name and workspace mount are configurable in **Settings → Container*
 
 | Document | Purpose |
 |----------|---------|
-| [**Installation Guide**](INSTALLATION.md) | Setup AIDA — Claude Code, Kimi, and other clients |
+| [**Installation Guide**](INSTALLATION.md) | Install AIDA and connect your AI |
 | [**MCP Tools Reference**](MCP_TOOLS.md) | Complete list of AI-available tools |
 | [**Architecture**](ARCHITECTURE.md) | Technical deep dive into AIDA |
 | [**PrePrompt**](../backend/prompts/PrePrompt.txt) | AI behavior guidelines |

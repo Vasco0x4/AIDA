@@ -15,7 +15,9 @@ One command installs AIDA, a second one starts your first assessment.
 
 ## Install
 
-**You need:** [Docker Desktop](https://www.docker.com/products/docker-desktop/) or [OrbStack](https://orbstack.dev) on macOS, Docker Engine on Linux, and `git`. Windows works through WSL 2.
+**You need:** [Docker Desktop](https://www.docker.com/products/docker-desktop/) or [OrbStack](https://orbstack.dev) on macOS, Docker Engine on Linux, `git`, and Python 3.10 or newer (the `aida` command makes its own `.venv`). Windows works through WSL 2.
+
+No Python 3 yet? macOS: `brew install python` · Debian/Ubuntu/Kali: `sudo apt install python3 python3-venv`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Vasco0x4/AIDA/main/install.sh | bash
@@ -93,7 +95,7 @@ Forgot your password? On the AIDA machine, run `aida reset-password` ([details](
 | `aida stop` | Stop AIDA. Assessments, findings and workspaces are kept |
 | `aida restart` | Restart |
 | `aida status` | What is running, the URLs, the setup code |
-| `aida logs [service]` | Follow the logs: `backend`, `frontend`, `caddy`, `postgres`, `aida-pentest` |
+| `aida logs [service]` | Follow the logs: `backend`, `frontend`, `caddy`, `postgres`, `runner`, `aida-pentest` |
 | `aida update` | Get the latest version and restart |
 | `aida doctor` | Check the installation and explain what is wrong |
 | `aida trust` | Trust AIDA's certificate on this machine |
@@ -106,23 +108,22 @@ Forgot your password? On the AIDA machine, run `aida reset-password` ([details](
 
 ## Connect your AI
 
-AIDA gives an AI agent its pentesting tools over [MCP](https://modelcontextprotocol.io/). Pick one way to run the agent:
-
-| | Needs on your machine | |
-|---|---|---|
-| [**Agent containers**](#agent-containers-claude-code-inside-the-sandbox) — `aida run` (recommended) | Docker only | Claude Code runs inside the assessment's own container |
-| [**AI CLI on this machine**](#ai-cli-on-this-machine) — `aida --assessment` | Python 3.10+ and the AI CLI | Claude Code, OpenAI Codex, Kimi Code or Qwen Code |
-| [**Other MCP clients**](#other-mcp-clients) | the client | Claude Desktop, Gemini CLI, ChatGPT Desktop, Antigravity... |
-
-In every case, first create an assessment in the web UI.
+The agent is Claude Code. It runs inside each assessment's own container and gets AIDA's pentesting tools over [MCP](https://modelcontextprotocol.io/). There is one way to run it, the agent containers below (needs Docker and Python 3 on the AIDA machine). First create an assessment in the web UI.
 
 ### Agent containers: Claude Code inside the sandbox
 
 Each assessment gets its **own container** with **Claude Code inside it**. Claude's own Bash and file tools, and the AIDA `execute()` / `python_exec()` / `http_request()` tools, all run in the same sandbox: nothing executes on your host. `aida-runner`, the only AIDA component allowed to create containers, makes it from a fixed template.
 
-Claude reaches the model through AIDA's LLM gateway: first connect a provider, from the dashboard's **Get started** guide (paste the key, **Connect**) or in **Settings › AI**, which has every option (Anthropic, OpenRouter, DeepInfra or any Anthropic-compatible endpoint, models per role, context window). The container never holds the key. Every call is counted in **Settings › AI › Usage**; nothing caps it.
+Claude reaches the model through AIDA's LLM gateway: first connect a provider, from the dashboard's **Get started** guide (paste the key, **Connect**) or in **Settings › AI**, which has every option (custom endpoint, models per role, context window). The container never holds the key. Every call is counted in **Settings › AI › Usage**; nothing caps it. The gateway speaks the Anthropic Messages format only:
 
-**From the web UI:** open the assessment and click **Open in terminal**. A terminal opens on the AIDA machine with `aida run "<assessment>"`: pick one of the assessment's sessions or start a new one. If the button can't open a terminal (the UI is opened from another machine, or the AIDA helper isn't running), it shows the command to copy instead.
+| Provider | Models |
+|---|---|
+| **Anthropic** (recommended) | Claude |
+| **OpenRouter** | Claude; other models are marked experimental |
+| **DeepInfra** | GLM, Kimi, DeepSeek...: experimental |
+| **Custom** | Any Anthropic-compatible endpoint, e.g. LiteLLM or a proxy: the route for Vertex AI, Bedrock, or OpenAI and Gemini models |
+
+**From the web UI:** open the assessment and click **Open in terminal**. The host helper that `aida start` runs (`tools/helper.py`) opens a terminal on the AIDA machine with `aida run "<assessment>"`: pick one of the assessment's sessions or start a new one. If the button can't open a terminal (the UI is opened from another machine, or the helper isn't running), it shows the command to copy instead.
 
 **From a terminal:**
 
@@ -139,7 +140,13 @@ aida stop "target-corp"                # stop (files and installed tools kept)
 aida rm "target-corp"                  # remove container, network and Claude volume (workspace kept)
 ```
 
-**Sessions.** Each agent session runs in its own tmux session in the container. **Detach with `Ctrl-b d`**: Claude keeps working, and `aida run` (or the button) attaches again. Several sessions of one assessment can run side by side. Every Bash command lands in Command History.
+**Sign-in.** On the AIDA machine, `aida run` asks no password: it signs in through the backend container (anyone who can run `docker exec` there already controls AIDA). Set `AIDA_NO_LOCAL_AUTH=1` to turn this off: it then asks your AIDA username and password.
+
+**Sessions.** Each agent session runs in its own tmux session in the container. **Detach with `Ctrl-b d`**: Claude keeps working, and `aida run` (or the button) attaches again. Several sessions of one assessment can run side by side.
+
+**Lead and workers.** The agent you talk to leads: it splits the assessment into missions and runs worker subagents in parallel, then merges their findings.
+
+**Commands and approvals.** Claude's own Bash runs without prompts inside the sandboxed container, and every command is logged afterwards on the **Commands** page. The command approval modes (**Commands › Command Approval**) apply only to AIDA's execution tools: `execute()`, `python_exec()` and `http_request()`.
 
 **Model and context window.** The session uses the model picked in **Settings › AI** (or `-m`), for Claude Code's main loop and its subagents alike, with no silent fallback to another model. The context window is detected from the model's name (`claude-opus-4-7` and `vertex_ai/claude-opus-4-7`: 1M; DeepSeek, Qwen, Kimi...: 128K). Set it for a provider in **Settings › AI › Context window**, or for one launch with `--context` (`200k`, `1m`, `400000`); Claude Code compacts the conversation according to it.
 
@@ -175,112 +182,8 @@ If the image can't be downloaded (offline, a fork without published images), `ai
 **Notes**
 
 - Agents work in AIDA's own workspaces. An assessment created in an Exegol container is refused: click its container name on the assessment page to move it to `aida-pentest` first (the files already in Exegol are not copied).
-- `agent` keys work even when HTTP MCP is disabled in Settings, and are accepted from private addresses only (`lan` policy): that's how the container reaches the backend. The backend mints one when it makes the container and revokes the previous one; deleting the assessment deletes its keys.
-- External HTTP MCP clients are no longer set up from the web UI: use `aida --assessment` (below) for an AI CLI on this machine.
-
-### AI CLI on this machine
-
-`aida --assessment` launches an AI CLI installed on your machine and configures everything for it: MCP server, workspace, pentesting preprompt and authentication. It needs **Python 3.10+** (it creates its own virtualenv on first use).
-
-**1. Install and log in to the CLI you want**
-
-| CLI | Install |
-|---|---|
-| Claude Code (default) | `curl -fsSL https://claude.ai/install.sh \| bash` |
-| OpenAI Codex | `npm install -g @openai/codex && codex login` |
-| Kimi Code | `curl -fsSL https://code.kimi.com/kimi-code/install.sh \| bash`, then `kimi login` |
-| Qwen Code | see the Qwen Code documentation |
-
-**2. Launch it on an assessment**
-
-```bash
-aida --assessment "MyTarget"                    # Claude Code
-aida --assessment "MyTarget" --cli codex        # OpenAI Codex
-aida --assessment "MyTarget" --cli kimi         # Kimi Code
-aida --assessment "MyTarget" --cli auto         # whichever is installed
-aida                                            # pick the assessment from a list
-```
-
-`aida --assessment ...` is the same as `python3 aida.py --assessment ...` run from the AIDA folder.
-
-On the machine running AIDA, no password is asked: `aida` signs in as the first admin through the backend container (anyone who can run `docker exec` there already controls AIDA). Set `AIDA_NO_LOCAL_AUTH=1` to turn this off. Elsewhere, the first launch asks for your AIDA username and password. Either way a long-lived API key is stored in `.aida/api-key` (`chmod 600`, valid 1 year) that later launches and the MCP server reuse. Delete that file to sign in again. For scripts and CI, set `AIDA_TOKEN` instead.
-
-**Common options**
-
-| Flag | Description |
-|------|-------------|
-| `-a`, `--assessment NAME` | Load a specific assessment directly |
-| `--cli claude\|codex\|kimi\|qwen\|auto` | Select a CLI (default: Claude Code) |
-| `-m`, `--model MODEL` | Override the model, e.g. `--model claude-opus-5-5` |
-| `--preprompt FILE` | Use a custom preprompt file |
-| `-y`, `--yes` | Auto-approve all AI actions |
-| `--no-mcp` | Disable the MCP server (for testing) |
-| `--debug` | Enable debug output |
-| `-q`, `--quiet` | Minimal startup output |
-| `PROMPT...` | Pass an initial prompt directly |
-
-Inside the CLI, `/mcp` shows whether `aida-mcp` is connected.
-
-<details>
-<summary>OpenAI Codex notes</summary>
-
-AIDA injects the preprompt as one-run developer instructions, sets the assessment workspace and adds the AIDA MCP server without modifying your global `~/.codex/config.toml`. Codex runs with `workspace-write` sandboxing and `on-request` approvals; AIDA MCP commands still follow the approval mode set in the dashboard.
-
-`--yes` maps to Codex's full-access bypass flag: it disables Codex approvals and sandboxing for that session, so only use it in a trusted, isolated environment.
-
-</details>
-
-<details>
-<summary>Kimi Code notes</summary>
-
-Kimi Code CLI is the Node.js successor of the legacy Python `kimi-cli`; if you still have the old one, run `kimi migrate` after installing. AIDA writes the assessment instructions to `.kimi-code/AGENTS.md` and the MCP server to `.kimi-code/mcp.json` in the workspace.
-
-`--yes` maps to `--yolo`, which auto-approves all tool calls. When a non-interactive prompt is passed, `--yolo` is omitted because Kimi auto-approves in that mode anyway.
-
-</details>
-
-<details>
-<summary>Vertex AI / external Anthropic-compatible API (Claude Code only)</summary>
-
-```bash
-aida --assessment "MyTarget" \
-  --base-url "https://YOUR-ENDPOINT" \
-  --api-key "YOUR-API-KEY" \
-  --model claude-sonnet-5-5
-```
-
-Without `--model`, AIDA uses `claude-sonnet-5-5` for external endpoints.
-
-</details>
-
-### Other MCP clients
-
-For Claude Desktop, Gemini CLI, ChatGPT Desktop, Antigravity or any MCP client:
-
-1. Run `aida --assessment "MyTarget"` once and log in, so the API key is stored in `.aida/api-key` (you can quit right after).
-2. Add the AIDA MCP server to the client's config, with the real path of your AIDA folder:
-
-   ```json
-   {
-     "mcpServers": {
-       "aida-mcp": {
-         "command": "/bin/bash",
-         "args": ["/Users/you/AIDA/start_mcp.sh"]
-       }
-     }
-   }
-   ```
-
-   | Client | Config file |
-   |---|---|
-   | Claude Desktop | macOS `~/Library/Application Support/Claude/claude_desktop_config.json` · Linux `~/.config/Claude/claude_desktop_config.json` · Windows `%APPDATA%\Claude\claude_desktop_config.json` |
-   | Gemini CLI | `~/.gemini/settings.json` |
-   | ChatGPT Desktop | macOS `~/Library/Application Support/ChatGPT/mcp_config.json` |
-   | Antigravity | MCP settings in the UI |
-
-3. Restart the client, paste the preprompt from [`PrePrompt.txt`](../backend/prompts/PrePrompt.txt), then say: `Load assessment "MyTarget" and start it`.
-
-Clients that speak MCP over HTTP can skip the local server and use an API key instead: see [HTTP transport](MCP_TOOLS.md#http-optional-remote-capable).
+- `agent` keys work even with `mcp_http_enabled` off (the default), and are accepted from private addresses only (`lan` policy): that's how the container reaches the backend. The backend mints one when it makes the container and revokes the previous one; deleting the assessment deletes its keys.
+- MCP is internal: only the agent containers use it. Any other key gets a 503 on `/mcp` while the `mcp_http_enabled` platform setting is off (the default; there is no UI toggle).
 
 ---
 
@@ -288,14 +191,18 @@ Clients that speak MCP over HTTP can skip the local server and use an API key in
 
 AIDA runs the agent's commands in a Docker container, never on your machine.
 
-**aida-pentest** (default, started automatically, about 2 GB) includes nmap, ffuf, gobuster, sqlmap, nikto, dirb, hydra, whatweb, subfinder, dnsx, openssl, Python libraries (impacket, scapy, pwntools, paramiko, requests...) and SecLists. Missing a tool? The agent can install it, or you can:
+**aida-pentest** (started automatically, about 2 GB) includes nmap, ffuf, gobuster, sqlmap, nikto, dirb, hydra, whatweb, subfinder, dnsx, openssl, Python libraries (impacket, scapy, pwntools, paramiko, requests...) and SecLists. Each assessment's agent container (`aida-agent-<id>`) is built on this image, with Claude Code added.
 
-```bash
-docker exec -it aida-pentest bash
-apt-get install -y metasploit-framework
-```
+Missing a tool?
 
-**Exegol** (400+ tools): install it with the [Exegol documentation](https://docs.exegol.com), then select it in **Settings**. AIDA then stops starting its own container.
+- **Python tool:** the agent installs it itself with `pip install --user <package>`. There is no sudo and no `apt` in the agent container.
+- **System tool:** add it to `agent/Dockerfile`, then rebuild the image and recreate the container (workspace and Claude conversations are kept):
+
+  ```bash
+  aida run "target-corp" --rebuild --recreate
+  ```
+
+**Exegol** is not used by the agent: it only works in AIDA's own workspaces (`aida-pentest`). `aida run` refuses an assessment created in an Exegol container: click its container name on the assessment page to move it to `aida-pentest` first.
 
 ---
 
@@ -394,16 +301,21 @@ See [`RESET_PASSWORD.md`](RESET_PASSWORD.md).
 
 ```bash
 aida stop
+docker rm -f $(docker ps -aq --filter name=aida-agent-)                 # agent containers aida-agent-<id>
+docker network rm $(docker network ls -q --filter name=aida-agent-net-) # their networks aida-agent-net-<id>
 rm -rf ~/AIDA "$(command -v aida)"
 ```
 
-That keeps your data. To delete it too (assessments, findings, certificates):
+That keeps your data. To delete it too (assessments, findings, certificates, workspaces, Claude conversations):
 
 ```bash
 docker volume rm aida_postgres_data aida_postgres_socket aida_caddy_data aida_caddy_config aida_runner_socket
-docker image rm vasco0x4/aida-backend vasco0x4/aida-frontend vasco0x4/aida-pentest
+docker volume rm $(docker volume ls -q --filter name=aida-agent-)       # aida-agent-claude-<id>, aida-agent-workspaces
+docker image rm vasco0x4/aida-backend vasco0x4/aida-frontend vasco0x4/aida-pentest vasco0x4/aida-runner vasco0x4/aida-agent
 rm -rf ~/.aida
 ```
+
+`"docker rm" requires at least 1 argument` (or the same for `network rm` / `volume rm`) only means there was nothing of that kind to remove.
 
 ---
 

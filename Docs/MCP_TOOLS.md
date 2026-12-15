@@ -1,49 +1,37 @@
 # MCP Tools Reference
 
-Complete reference for all MCP tools available to AI clients.
+Complete reference for all MCP tools available to the Claude Code agent.
 
 ---
 
 ## Overview
 
-AIDA exposes tools through the Model Context Protocol (MCP). These tools give AI assistants the ability to:
+AIDA exposes tools through the Model Context Protocol (MCP). These tools give the Claude Code agent the ability to:
 
-- Execute commands in the pentesting container
+- Execute commands in the assessment's container
 - Document findings and observations
 - Track reconnaissance data
 - Manage credentials
 - Run specialized security scans
 
+Claude's own Bash, Read and Write tools run in the same container. Bash commands are logged in AIDA (Commands page) but are not approval-gated: command approvals apply to `execute`, `python_exec` and `http_request` only (and `scan`, which runs through `execute`).
+
 ---
 
-## Transport: stdio vs HTTP
+## Transport: HTTP from the agent containers
 
-AIDA ships two transports. stdio spawns the MCP server as a local subprocess for an AI CLI on this machine. HTTP (Streamable HTTP) is what `aida run` agent containers use.
-
-### stdio (default)
-
-```bash
-python3 aida.py --assessment "my-target"
-```
-
-Generates `.aida/mcp-config.json` pointing at the backend venv's Python. No network exposure — the AI client and MCP server share stdin/stdout.
-
-### HTTP (agent containers)
-
-`aida run` agents reach the MCP server over HTTP at `/mcp`, with a key the
-backend mints for each agent container. The key is bound to one assessment
-and works only from private addresses. Nothing to set up: the backend creates
-the key with the container and revokes it with the container or the
-assessment.
-
-Connecting other MCP clients (Claude Desktop, Cursor...) over HTTP is no
-longer offered in the web UI. Run them on the AIDA machine with
-`aida --assessment` (stdio, above) instead.
+MCP is internal: the agent containers are the only supported client.
+`aida run` agents reach the MCP server over HTTP (Streamable HTTP) at `/mcp`,
+with a key the backend mints for each agent container. The key is bound to
+one assessment and works only from private addresses. Nothing to set up: the
+backend creates the key with the container and revokes it with the container
+or the assessment.
 
 - **Keys are bcrypt-hashed** at rest.
 - **Agent keys only see their assessment** (the MCP server is pinned to it).
-- **The `/mcp` route answers 503 to any other key** unless an admin turns the
-  `mcp_http_enabled` platform setting on (off by default).
+- **The `/mcp` route answers 503 to any other key** unless the
+  `mcp_http_enabled` platform setting is on (off by default; there is no UI
+  toggle).
 
 ---
 
@@ -51,8 +39,7 @@ longer offered in the web UI. Run them on the AIDA machine with
 
 | Category | Tool | Signature | Description |
 |----------|------|-----------|-------------|
-| **Assessment** | `load_assessment` | `load_assessment(name="Target")` | Load assessment and get full context |
-| | `update_phase` | `update_phase(phase_number=1.0, content="...")` | Document progress in a phase |
+| **Assessment** | `load_assessment` | `load_assessment(name="Target")` | Read the pinned assessment's current state |
 | **Cards** | `add_card` | `add_card(card_type="finding", title="...", severity="HIGH", ...)` | Create finding card |
 | | | `add_card(card_type="observation", title="...", notes="...")` | Create observation card |
 | | | `add_card(card_type="info", title="...", context="...")` | Create info card |
@@ -60,15 +47,18 @@ longer offered in the web UI. Run them on the AIDA machine with
 | | | `list_cards(card_type="finding", severity="CRITICAL")` | Filter cards by type/severity |
 | | `update_card` | `update_card(card_id=42, status="confirmed", proof="...")` | Update existing card |
 | | `delete_card` | `delete_card(card_id=42)` | Delete card by ID |
+| **ASVS** | `list_asvs_requirements` | `list_asvs_requirements(status="NOT_TESTED", chapter="V6")` | Read the ASVS grid, filtered by status, chapter or level |
+| | `get_asvs_summary` | `get_asvs_summary()` | Coverage: tested, PASS / FAIL / NA counts, per chapter |
+| | `update_asvs_requirement` | `update_asvs_requirement(req_id="V1.2.4", status="FAIL", analysis="...", command_used="...")` | Record a verdict on one requirement |
 | **Recon** | `add_recon_data` | `add_recon_data(data_type="endpoint", name="/api/users", details={...})` | Add single recon entry |
 | | | `add_recon_data(entries=[{...}, {...}])` | Batch import recon data |
 | | `list_recon` | `list_recon()` | List all recon data |
 | | | `list_recon(data_type="subdomain", limit=100)` | Filter recon by type |
-| **Execution** | `execute` | `execute(command="nmap -sV 10.0.0.1")` | Run shell command in Exegol |
+| **Execution** | `execute` | `execute(command="nmap -sV 10.0.0.1")` | Run shell command in the assessment's container |
 | | | `execute(command="...", phase="recon")` | Run with phase context |
-| | `python_exec` | `python_exec(code="import socket; ...")` | Execute Python code in Exegol |
+| | `python_exec` | `python_exec(code="import socket; ...")` | Execute Python code in the assessment's container |
 | | | `python_exec(code="...", phase="recon")` | Run Python with phase context |
-| | `http_request` | `http_request(method="GET", url="https://...")` | Make HTTP request from Exegol |
+| | `http_request` | `http_request(method="GET", url="https://...")` | Make HTTP request from the assessment's container |
 | | | `http_request(method="POST", url="...", body={...}, headers={...})` | POST with body and headers |
 | **Pentesting** | `scan` | `scan(type="nmap_quick", target="10.0.0.1")` | Quick nmap scan |
 | | | `scan(type="nmap_full", target="10.0.0.1", ports="1-65535")` | Full port scan |
@@ -77,7 +67,6 @@ longer offered in the web UI. Run them on the AIDA machine with
 | | `subdomain_enum` | `subdomain_enum(domain="acme.com")` | Find subdomains |
 | | `ssl_analysis` | `ssl_analysis(target="acme.com:443")` | Analyze SSL/TLS config |
 | | `tech_detection` | `tech_detection(url="https://acme.com")` | Detect technology stack |
-| | `tool_help` | `tool_help(tool="sqlmap")` | Get tool documentation |
 | **Credentials** | `credentials_add` | `credentials_add(credential_type="bearer_token", name="...", token="...")` | Store bearer token |
 | | | `credentials_add(credential_type="cookie", name="...", cookie_value="...")` | Store cookie |
 | | | `credentials_add(credential_type="ssh", username="...", password="...")` | Store SSH credentials |
@@ -93,11 +82,12 @@ longer offered in the web UI. Run them on the AIDA machine with
 
 | Category | Tools | Purpose |
 |----------|-------|---------|
-| [Assessment](#assessment-management) | 2 | Load and update assessments |
+| [Assessment](#assessment-management) | 1 | Read the pinned assessment |
 | [Cards](#cards-management) | 4 | Findings, observations, info |
+| [ASVS](#owasp-asvs-grid) | 3 | Walk the OWASP ASVS grid (ASVS assessments) |
 | [Recon](#reconnaissance) | 2 | Track discovered assets |
-| [Execution](#command-execution) | 3 | Run commands, Python code, HTTP requests in Exegol |
-| [Pentesting](#pentesting-tools) | 5 | Specialized security tools |
+| [Execution](#command-execution) | 3 | Run commands, Python code, HTTP requests in the assessment's container |
+| [Pentesting](#pentesting-tools) | 4 | Specialized security tools |
 | [Credentials](#credentials-management) | 2 | Store and retrieve creds |
 | [Chatbot](#chatbot-tools) | 3 | Talk to the target chatbot (AI Chatbot assessments) |
 
@@ -107,9 +97,9 @@ longer offered in the web UI. Run them on the AIDA machine with
 
 ### `load_assessment`
 
-Load an existing assessment to begin work.
+Reads the current state of the agent's assessment. The assessment is pinned to the agent's key and preloaded: the agent can't load another one, and `name` must be the pinned assessment's name.
 
-> Assessments are created via the web interface, not by the AI.
+> Assessments are created via the web interface, not by the AI. `create_assessment` and `list_assessments` also exist, but an agent key can't create an assessment and only lists its own.
 
 **Parameters:**
 
@@ -124,21 +114,6 @@ Load an existing assessment to begin work.
 - Recon data collected so far
 - Recent command history
 - Stored credentials (placeholders only)
-
----
-
-### `update_phase`
-
-Document progress in a phase section.
-
-**Example:**
-
-```python
-update_phase(
-    phase_number=1.0,
-    content="## Initial Reconnaissance\n\nCompleted nmap scan of 10.0.0.1\nFound 3 open ports: 22, 80, 443\nIdentified nginx 1.18.0 on port 80"
-)
-```
 
 ---
 
@@ -231,6 +206,34 @@ delete_card(card_id=42)
 
 ---
 
+## OWASP ASVS Grid
+
+Only for assessments made from the **OWASP ASVS** template. The grid holds one row per ASVS requirement; the agent walks it and records a verdict on each one.
+
+### `list_asvs_requirements`
+
+Lists the requirements. Filter with `status` (`NOT_TESTED`, `PASS`, `FAIL`, `NA`), `chapter` (e.g. `V6`) or `level` (1, 2, 3).
+
+### `get_asvs_summary`
+
+Returns the coverage: total requirements, how many are tested, counts per status and per chapter. The engagement is complete when nothing is `NOT_TESTED`.
+
+### `update_asvs_requirement`
+
+Records a verdict on one requirement (`req_id`, e.g. `V1.2.4`) with the `analysis` and the `command_used`. On `FAIL`, give a `cvss_vector` (or a `severity`): the requirement then shows as a finding in the report.
+
+```python
+update_asvs_requirement(
+    req_id="V6.2.1",
+    status="FAIL",
+    analysis="Passwords of 4 characters are accepted on /register.",
+    command_used="curl -s -X POST https://app.example.com/register -d 'user=t&pass=abcd'",
+    cvss_vector="CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N"
+)
+```
+
+---
+
 ## Reconnaissance
 
 Track discovered assets automatically.
@@ -280,11 +283,11 @@ list_recon(data_type="subdomain", limit=100)
 
 ## Command Execution
 
-Three tools allow code execution inside the Exegol container. Each has its own independently configurable output max length (Settings → Command Settings → Output Max Length).
+Three tools allow code execution inside the assessment's container. They follow the command approval mode (**Commands › Command Approval**); Claude's own Bash does not. Each has its own independently configurable output max length (**Settings › General › Command Settings › Output Max Length**).
 
 ### `execute`
 
-Execute any shell command in the pentesting container.
+Execute any shell command in the assessment's container.
 
 **Examples:**
 
@@ -316,7 +319,7 @@ execute(command="sqlmap -u 'https://target.com/api?id=1' --dbs --batch")
 
 ### `python_exec`
 
-Execute Python code directly inside the pentesting container via stdin, without shell escaping issues.
+Execute Python code directly inside the assessment's container via stdin, without shell escaping issues.
 
 **Examples:**
 
@@ -345,7 +348,7 @@ print(r.status_code, r.text[:500])
 
 **Notes:**
 - Code is passed via stdin — no shell escaping needed
-- All tools installed in the pentesting container are available (requests, scapy, impacket, etc.)
+- All tools installed in the container are available (requests, scapy, impacket, etc.)
 - Output is truncated to the `python_exec` output max length setting
 - Credential placeholders (`{{TOKEN}}`) are auto-substituted in the code
 
@@ -353,7 +356,7 @@ print(r.status_code, r.text[:500])
 
 ### `http_request`
 
-Make HTTP requests directly from the pentesting container. Useful for testing endpoints that require specific network routing, proxies, or certificates.
+Make HTTP requests directly from the assessment's container. Useful for testing endpoints that require specific network routing, proxies, or certificates.
 
 **Parameters:**
 
@@ -407,7 +410,7 @@ http_request(
 - Response time
 
 **Notes:**
-- Requests are made from within the pentesting container (internal network access)
+- Requests are made from within the assessment's container (same network access as its commands)
 - Credential placeholders (`{{TOKEN}}`) are auto-substituted in headers and body
 - Commands may require approval based on settings
 
@@ -514,20 +517,6 @@ tech_detection(url="https://app.acme.com")
 ```
 
 Uses: whatweb, wappalyzer (if available)
-
----
-
-### `tool_help`
-
-Get help documentation for a tool.
-
-**Example:**
-
-```python
-tool_help(tool="sqlmap")
-```
-
-Returns: Tool availability and help output
 
 ---
 
