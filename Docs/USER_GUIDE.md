@@ -281,6 +281,15 @@ When an `execute()`, `python_exec()` or `http_request()` call requires approval:
 
 *Configure the approval timeout and the command timeout in **Settings › General › Command Settings**.
 
+### Out-of-scope alerts
+
+The agent keeps full network access; AIDA only warns. When an active tool (nmap, masscan, sqlmap, ffuf, gobuster, feroxbuster, dirsearch, nuclei, nikto, hydra, wpscan..., or `scan()` / `http_request()`) targets a host that the assessment's scope does not cover, two things happen:
+
+- the agent is told right away that the host is out of scope and not to continue against it unless you add it;
+- the assessment's page shows a short notice ("The agent ran nmap against 198.51.100.7, outside the scope") with **Add to scope** (adds the host to Target Domains or IP Scopes) and **Dismiss**.
+
+The scope is the assessment's Target Domains (a domain covers its subdomains, `*.example.com` too), its IP Scopes (IPs, CIDRs, ranges like `203.0.113.10-20`) and the domains, IPs and URLs written in its Scope text. You get one notice per host; passive traffic (curl, wget, pip, git, DNS lookups...) never raises one, and neither does an assessment with no scope set.
+
 ---
 
 ## Cards System

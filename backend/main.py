@@ -20,6 +20,7 @@ from api import agentd as agentd_api
 from api import agent_session
 from api import agent_container
 from api import commands
+from api import scope_alerts
 from api.commands import global_router as commands_global_router
 from api.auth import announce_setup_code
 from mcp_http_app import handle_mcp_request, mcp_lifespan
@@ -143,6 +144,7 @@ app.include_router(folders.router, prefix=settings.API_V1_PREFIX, dependencies=p
 app.include_router(workspace.router, prefix=settings.API_V1_PREFIX, dependencies=protected)
 app.include_router(pending_commands.router, prefix=settings.API_V1_PREFIX, dependencies=protected)
 app.include_router(pending_commands.settings_router, prefix=settings.API_V1_PREFIX, dependencies=protected)
+app.include_router(scope_alerts.router, prefix=settings.API_V1_PREFIX, dependencies=protected)
 app.include_router(context_documents.router, prefix=settings.API_V1_PREFIX, dependencies=protected)
 app.include_router(source_code.router, prefix=settings.API_V1_PREFIX, dependencies=protected)
 app.include_router(reports.router, prefix=settings.API_V1_PREFIX, dependencies=protected)

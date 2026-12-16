@@ -3,6 +3,9 @@ The agent containers' endpoint (not for users).
 
 ``/api/agentd/command-log``: aida-hook, Claude Code's hook in the container,
 logs each Bash command of the agent there, so Command History shows them.
+When an active tool in it targets a host outside the scope, the answer carries
+``agent_notice``, which aida-hook hands back to Claude Code (additionalContext),
+and the user gets an out-of-scope alert (services/scope_alerts.py).
 
 It takes the container's agent key (``Authorization: Bearer $AIDA_AGENT_KEY``)
 from a private address only, never through the reverse proxy (which also
@@ -19,9 +22,10 @@ from starlette.requests import ClientDisconnect
 from database import SessionLocal
 from models import Assessment, CommandHistory
 from services.agentd.auth import AgentIdentity, authenticate_agent_key, bearer, client_refusal
+from services import scope_alerts
 from services.agentd.containers import container_name
 from utils.logger import get_logger
-from websocket.events import event_command_completed, event_command_failed
+from websocket.events import event_command_completed, event_command_failed, event_scope_alert
 from websocket.manager import manager
 
 logger = get_logger(__name__)
@@ -89,6 +93,19 @@ def _write_command(identity: AgentIdentity, entry: CommandLog) -> dict:
         return data
 
 
+def _scope_check(identity: AgentIdentity, entry: CommandLog):
+    """(the agent's notice or None, new alerts); never fails the command log."""
+    try:
+        with SessionLocal() as db:
+            assessment = db.get(Assessment, identity.assessment_id)
+            if assessment is None:
+                return None, []
+            return scope_alerts.check(db, assessment, command=entry.command, source="terminal")
+    except Exception as exc:
+        logger.warning("Scope check failed", assessment_id=identity.assessment_id, error=str(exc))
+        return None, []
+
+
 @router.post("/command-log", status_code=status.HTTP_201_CREATED)
 async def command_log(request: Request):
     host = request.client.host if request.client else None
@@ -124,4 +141,10 @@ async def command_log(request: Request):
     event = event_command_completed if command["success"] else event_command_failed
     await manager.broadcast(event(identity.assessment_id, command),
                             assessment_id=identity.assessment_id)
+    notice, alerts = await run_in_threadpool(_scope_check, identity, entry)
+    for alert in alerts:
+        await manager.broadcast(event_scope_alert(identity.assessment_id, alert),
+                                assessment_id=identity.assessment_id)
+    if notice:
+        return {"id": command["id"], "agent_notice": notice}
     return {"id": command["id"]}

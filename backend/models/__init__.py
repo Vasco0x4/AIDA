@@ -18,6 +18,7 @@ from .api_key import ApiKey
 from .asvs_requirement import AsvsRequirement
 from .llm import LlmAssessmentPolicy, LlmGatewayToken, LlmProvider, LlmSettings, LlmUsage
 from .agent import AgentSession
+from .scope_alert import ScopeAlert
 
 __all__ = [
     "Assessment",
@@ -41,5 +42,6 @@ __all__ = [
     "LlmSettings",
     "LlmUsage",
     "AgentSession",
+    "ScopeAlert",
 ]
 
