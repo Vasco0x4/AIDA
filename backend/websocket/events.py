@@ -42,6 +42,10 @@ class EventType(str, Enum):
     COMMAND_FAILED = "command_failed"
     COMMAND_TIMEOUT = "command_timeout"
 
+    # Out-of-scope alerts (an active tool of the agent left the scope)
+    SCOPE_ALERT = "scope_alert"
+    SCOPE_ALERT_RESOLVED = "scope_alert_resolved"
+
     # Credential events
     CREDENTIAL_ADDED = "credential_added"
     CREDENTIAL_UPDATED = "credential_updated"
@@ -203,6 +207,24 @@ def event_credential_added(assessment_id: int, credential_data: dict) -> dict:
     return create_event(
         EventType.CREDENTIAL_ADDED,
         {"credential": credential_data},
+        assessment_id=assessment_id
+    )
+
+
+def event_scope_alert(assessment_id: int, alert_data: dict) -> dict:
+    """Create scope_alert event (the agent targeted a host outside the scope)"""
+    return create_event(
+        EventType.SCOPE_ALERT,
+        {"alert": alert_data},
+        assessment_id=assessment_id
+    )
+
+
+def event_scope_alert_resolved(assessment_id: int, alert_ids: list) -> dict:
+    """Create scope_alert_resolved event (dismissed, or its host added to the scope)"""
+    return create_event(
+        EventType.SCOPE_ALERT_RESOLVED,
+        {"alert_ids": alert_ids},
         assessment_id=assessment_id
     )
 

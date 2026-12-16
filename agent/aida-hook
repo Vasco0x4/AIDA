@@ -14,6 +14,11 @@ failed. It reads the hook's JSON on stdin and sends
 
 with Authorization: Bearer $AIDA_AGENT_KEY. Each output is cut at 256 KB.
 
+When an active tool of the command (nmap, sqlmap, ffuf...) targeted a host
+outside the assessment's scope, the backend answers with "agent_notice": the
+hook prints it for Claude Code as additionalContext (stdout, JSON only), so the
+agent learns it at once. Nothing is blocked.
+
 It never blocks the agent: whatever goes wrong, it writes one line on stderr
 and exits 0. `python3 -I` ignores PYTHON* variables and the user's
 site-packages, which the agent can write to.
@@ -25,6 +30,8 @@ import urllib.request
 
 MAX_OUTPUT = 256 * 1024
 MAX_STDIN = 8 * 1024 * 1024
+MAX_ANSWER = 64 * 1024
+MAX_NOTICE = 2000
 TIMEOUT = 3
 
 
@@ -77,7 +84,20 @@ def build(payload, environ):
     }
 
 
+def hook_output(payload, answer):
+    """The JSON Claude Code reads on stdout (additionalContext), or None."""
+    notice = answer.get("agent_notice") if isinstance(answer, dict) else None
+    if not isinstance(notice, str) or not notice.strip():
+        return None
+    event = payload.get("hook_event_name")
+    if event not in ("PostToolUse", "PostToolUseFailure"):
+        event = "PostToolUse"
+    return {"hookSpecificOutput": {"hookEventName": event,
+                                   "additionalContext": "AIDA scope: " + notice.strip()[:MAX_NOTICE]}}
+
+
 def send(body, environ):
+    """POST the command log; return the backend's JSON answer ({} when unreadable)."""
     backend = (environ.get("AIDA_BACKEND_URL") or "").rstrip("/")
     key = environ.get("AIDA_AGENT_KEY") or ""
     if not backend or not key:
@@ -91,7 +111,12 @@ def send(body, environ):
     # No proxy from the environment: the backend is on the assessment's network.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(request, timeout=TIMEOUT) as response:
-        response.read(1024)
+        data = response.read(MAX_ANSWER)
+    try:
+        answer = json.loads(data or b"{}")
+    except ValueError:
+        return {}
+    return answer if isinstance(answer, dict) else {}
 
 
 def main():
@@ -99,7 +124,9 @@ def main():
         payload = json.loads(sys.stdin.buffer.read(MAX_STDIN) or b"{}")
         body = build(payload, os.environ) if isinstance(payload, dict) else None
         if body is not None:
-            send(body, os.environ)
+            output = hook_output(payload, send(body, os.environ))
+            if output is not None:
+                sys.stdout.write(json.dumps(output, ensure_ascii=False) + "\n")
     except Exception as exc:  # never block the agent
         sys.stderr.write("aida-hook: %s: %s\n" % (type(exc).__name__, exc))
     return 0
