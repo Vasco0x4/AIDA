@@ -1,5 +1,5 @@
 """
-What a gateway token may do: its assessment's allowed models and hard budget.
+What a gateway token may do: its assessment's allowed models.
 
 Everything here is synchronous SQLAlchemy; the gateway calls it from a worker
 thread so the event loop keeps streaming other responses.
@@ -60,16 +60,11 @@ def touch_token(db: Session, token_id: int) -> None:
 
 # --- settings and policies -------------------------------------------------
 
-DEFAULT_BUDGET_USD = Decimal("10")
-DEFAULT_BUDGET_TOKENS = 20_000_000
-
-
 def get_settings(db: Session, create: bool = False) -> LlmSettings:
     """The settings row. Read paths get unsaved defaults when it doesn't exist yet."""
     row = db.get(LlmSettings, 1)
     if row is None:
-        row = LlmSettings(id=1, active_provider=None, default_budget_usd=DEFAULT_BUDGET_USD,
-                          default_budget_tokens=DEFAULT_BUDGET_TOKENS)
+        row = LlmSettings(id=1, active_provider=None, max_workers=3)
         if create:
             db.add(row)
             db.flush()
@@ -102,10 +97,7 @@ def provider_default_models(provider: Optional[LlmProvider]) -> List[str]:
 @dataclass
 class EffectivePolicy:
     allowed_models: List[str]
-    budget_usd: Optional[Decimal]
-    budget_tokens: Optional[int]
     models_overridden: bool
-    budget_overridden: bool
 
 
 def effective_policy(db: Session, assessment_id: int,
@@ -114,12 +106,7 @@ def effective_policy(db: Session, assessment_id: int,
     models = list(row.allowed_models) if row is not None and row.allowed_models else None
     return EffectivePolicy(
         allowed_models=models if models is not None else provider_default_models(provider),
-        budget_usd=(row.budget_usd if row is not None and row.budget_usd is not None
-                    else settings.default_budget_usd),
-        budget_tokens=(row.budget_tokens if row is not None and row.budget_tokens is not None
-                       else settings.default_budget_tokens),
         models_overridden=models is not None,
-        budget_overridden=row is not None and (row.budget_usd is not None or row.budget_tokens is not None),
     )
 
 
@@ -136,6 +123,7 @@ class Spend:
 
 
 def assessment_spend(db: Session, assessment_id: int) -> Spend:
+    """What the assessment's calls cost: priced ones in dollars, the others in tokens."""
     tokens = (LlmUsage.input_tokens + LlmUsage.output_tokens
               + LlmUsage.cache_creation_input_tokens + LlmUsage.cache_read_input_tokens)
     usd, unpriced, calls = db.query(
@@ -144,21 +132,6 @@ def assessment_spend(db: Session, assessment_id: int) -> Spend:
         func.count(LlmUsage.id).filter(LlmUsage.status_code == 200),
     ).filter(LlmUsage.assessment_id == assessment_id).one()
     return Spend(usd=Decimal(usd), unpriced_tokens=int(unpriced), calls=int(calls))
-
-
-def _usd(amount: Decimal) -> str:
-    # Cents hide test-sized budgets ("$0.00 spent of $0.00").
-    return f"${amount:.2f}" if amount >= 1 else f"${amount:.4f}"
-
-
-def budget_exceeded(policy: EffectivePolicy, spend: Spend) -> Optional[str]:
-    """Human-readable reason when the next call must be refused."""
-    if policy.budget_usd is not None and spend.usd >= policy.budget_usd:
-        return f"budget reached: {_usd(spend.usd)} spent of {_usd(policy.budget_usd)}"
-    if policy.budget_tokens is not None and spend.unpriced_tokens >= policy.budget_tokens:
-        return (f"token cap reached: {spend.unpriced_tokens:,} tokens at unknown price, "
-                f"cap {policy.budget_tokens:,}")
-    return None
 
 
 # --- what the gateway needs for one call ------------------------------------
@@ -186,10 +159,7 @@ class GatewayRefusal:
     provider_kind: Optional[str] = None
 
 
-BUDGET_STATUS = 429  # with x-should-retry: false, like Anthropic's own spend caps
-
-
-def resolve_call(db: Session, token: str, model: Optional[str], check_budget: bool
+def resolve_call(db: Session, token: str, model: Optional[str]
                  ) -> "GatewayContext | GatewayRefusal":
     row = find_active_token(db, token)
     if row is None:
@@ -217,13 +187,6 @@ def resolve_call(db: Session, token: str, model: Optional[str], check_budget: bo
             404, "not_found_error",
             f"model: {model} is not allowed for this assessment (allowed: {allowed}). "
             "Change the models in AIDA under Settings > AI.", **base)
-    if check_budget:
-        reason = budget_exceeded(policy, assessment_spend(db, row.assessment_id))
-        if reason:
-            return GatewayRefusal(
-                BUDGET_STATUS, "rate_limit_error",
-                f"AIDA {reason} for this assessment. Raise the assessment's budget in AIDA "
-                "to continue.", **base)
     ctx = GatewayContext(
         token_id=row.id, assessment_id=row.assessment_id, provider_kind=provider.kind,
         base_url=provider.base_url, auth_type=provider.auth_type, api_key=api_key,

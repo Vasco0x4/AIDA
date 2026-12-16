@@ -1,5 +1,7 @@
 # OWASP ASVS Assessment Template — Implementation Plan
 
+> **Note:** this is the historical implementation plan, kept for reference. Some details are out of date: the backend now picks the agent's prompt (`backend/services/agentd/prompt.py`), not `aida.py`.
+
 > **Status:** proposal, awaiting validation. **No feature code is written yet.**
 > This document is the file-by-file blueprint. Implement only after sign-off.
 

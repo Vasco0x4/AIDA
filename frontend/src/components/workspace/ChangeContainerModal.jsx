@@ -121,6 +121,9 @@ const ChangeContainerModal = ({ assessment, onClose, onSuccess }) => {
             <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300 mb-2">
               Select New Container
             </label>
+            <p className="mb-2 text-xs text-neutral-500 dark:text-neutral-400">
+              The agent (Open in terminal) only works in aida-pentest: in an Exegol container, this assessment can&apos;t use it.
+            </p>
 
             {loading ? (
               <div className="flex items-center justify-center p-4 text-sm text-neutral-500 dark:text-neutral-400">
@@ -134,7 +137,7 @@ const ChangeContainerModal = ({ assessment, onClose, onSuccess }) => {
               </div>
             ) : containers.length === 0 ? (
               <div className="p-3 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-700 rounded text-sm text-yellow-700 dark:text-yellow-400">
-                No Exegol containers detected. Make sure Docker is running.
+                No container detected. Run `aida doctor` on the AIDA machine.
               </div>
             ) : (
               <div className="space-y-2 max-h-64 overflow-y-auto">

@@ -1,5 +1,5 @@
 /**
- * Settings › AI: LLM provider, models, budgets and usage (admin only).
+ * Settings › AI: LLM provider, models and usage (admin only).
  *
  * The provider API key is write-only: it is sent in updateProvider() and
  * never comes back, not even in part (has_key only says one is saved).
@@ -39,7 +39,7 @@ export async function testProvider(kind, model) {
   return res.data;
 }
 
-/** Models and budget of one assessment: agent_model, allowed_models, budget_usd, spent_usd… */
+/** Models of one assessment: agent_model, allowed_models, spent_usd… */
 export async function getAssessmentPolicy(assessmentId) {
   const res = await apiClient.get(`/llm/assessments/${assessmentId}/policy`);
   return res.data;

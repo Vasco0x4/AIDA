@@ -36,7 +36,7 @@ class FakeDocker:
         return f"{self._n:064x}"
 
     # images
-    def add_image(self, ref=AGENT_IMAGE, sandbox="2", env=None, cmd=None):
+    def add_image(self, ref=AGENT_IMAGE, sandbox="3", env=None, cmd=None):
         image = {
             "Id": f"sha256:{self._id()}",
             "Config": {
