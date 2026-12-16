@@ -37,13 +37,44 @@ die()     { error "$1"; shift; for h in "$@"; do hint "$h"; done; exit 1; }
 # ---------------------------------------------------------------------------
 
 # Exits with an explanation if Docker is missing or not running.
+# Linux: the exact command that installs Docker, or Compose v2, on this
+# distribution. Package names differ: docker-compose-plugin only exists in
+# Docker's own repository, Ubuntu ships v2 as docker-compose-v2 (its
+# docker-compose is the old v1), Kali and Debian 13+ ship v2 as
+# docker-compose, and get.docker.com doesn't support Kali.
+docker_install_hint() {
+    (
+        . /etc/os-release 2>/dev/null || true
+        case " ${ID:-} ${ID_LIKE:-} " in
+            *" kali "*) echo "sudo apt install docker.io docker-compose && sudo systemctl enable --now docker" ;;
+            *) echo "curl -fsSL https://get.docker.com | sudo sh" ;;
+        esac
+    )
+}
+compose_install_hint() {
+    if command -v dpkg >/dev/null 2>&1 && dpkg -s docker-ce >/dev/null 2>&1; then
+        echo "sudo apt install docker-compose-plugin"; return
+    fi
+    (
+        . /etc/os-release 2>/dev/null || true
+        case " ${ID:-} ${ID_LIKE:-} " in
+            *" ubuntu "*) echo "sudo apt install docker-compose-v2" ;;
+            *" kali "*) echo "sudo apt install docker-compose" ;;
+            *" debian "*)
+                if [ "${VERSION_ID%%.*}" -ge 13 ] 2>/dev/null; then echo "sudo apt install docker-compose"
+                else echo "follow https://docs.docker.com/compose/install/linux/"; fi ;;
+            *) echo "follow https://docs.docker.com/compose/install/linux/" ;;
+        esac
+    )
+}
+
 require_docker() {
     if ! command -v docker >/dev/null 2>&1; then
         case "$(uname -s)" in
             Darwin) die "Docker is not installed." \
                 "Install Docker Desktop (https://www.docker.com/products/docker-desktop/) or OrbStack (https://orbstack.dev), start it, then run this again." ;;
             *)      die "Docker is not installed." \
-                "Install it with: curl -fsSL https://get.docker.com | sudo sh" \
+                "Install it with: $(docker_install_hint)" \
                 "Then let your user run it: sudo usermod -aG docker \$USER (and log out / back in)." ;;
         esac
     fi
@@ -72,7 +103,7 @@ detect_compose() {
         COMPOSE_BIN=(docker-compose)
     else
         die "Docker Compose v2 is missing." \
-            "Docker Desktop and OrbStack include it. On Linux: sudo apt install docker-compose-plugin (or your distro's equivalent)."
+            "Docker Desktop and OrbStack include it. On Linux: $(compose_install_hint)"
     fi
     COMPOSE=("${COMPOSE_BIN[@]}" -p aida --project-directory "$AIDA_ROOT" -f "$AIDA_ROOT/docker-compose.yml")
 }

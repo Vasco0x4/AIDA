@@ -17,7 +17,15 @@ One command installs AIDA, a second one starts your first assessment.
 
 **You need:** [Docker Desktop](https://www.docker.com/products/docker-desktop/) or [OrbStack](https://orbstack.dev) on macOS, Docker Engine on Linux, `git`, and Python 3.10 or newer (the `aida` command makes its own `.venv`). Windows works through WSL 2.
 
-No Python 3 yet? macOS: `brew install python` · Debian/Ubuntu/Kali: `sudo apt install python3 python3-venv`.
+No Python 3 yet? macOS: `brew install python`.
+
+**On Linux**, one command installs all of it, then log out and back in (so your user can use Docker):
+
+- Ubuntu: `sudo apt install docker.io docker-compose-v2 git python3 python3-venv curl && sudo usermod -aG docker $USER`
+- Kali, Debian 13: `sudo apt install docker.io docker-compose git python3 python3-venv curl && sudo systemctl enable --now docker && sudo usermod -aG docker $USER`
+- Other distributions: install [Docker Engine](https://docs.docker.com/engine/install/) with Compose v2, then `sudo usermod -aG docker $USER`.
+
+On Ubuntu, `docker-compose` is the old v1: AIDA needs `docker-compose-v2`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Vasco0x4/AIDA/main/install.sh | bash
