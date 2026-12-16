@@ -1012,12 +1012,13 @@ def _chatbot_log_path(assessment_id):
     return conversation_log_path(str(Path(settings.LOG_DIR).resolve() / f"assessment-{assessment_id}"))
 
 
-async def _chatbot_get_or_create_mission(mcp_service):
+async def _chatbot_get_or_create_mission(mcp_service, endpoint=None):
     """Return (mission, None) or (None, error TextContent list).
 
     Loads the in-scope target URL from the assessment's scope and the log path
     (_chatbot_log_path), then hands them to the per-service registry, which
-    keeps one governor + store alive for the whole engagement.
+    keeps one governor + store alive for the whole engagement. ``endpoint`` is
+    the agent's description of a real bot's JSON HTTP API (fixed on first use).
     """
     from services.chatbot.mission_registry import resolve_target_base_url
 
@@ -1033,7 +1034,7 @@ async def _chatbot_get_or_create_mission(mcp_service):
     assessment_data = full_data.get("assessment", {})
 
     base_url = resolve_target_base_url(assessment_data)
-    if not base_url:
+    if not base_url and not (endpoint and endpoint.get("chat_url")):
         return None, [TextContent(
             type="text",
             text=("No target chatbot URL is set for this assessment. Record the in-scope chatbot's "
@@ -1044,7 +1045,7 @@ async def _chatbot_get_or_create_mission(mcp_service):
     log_path = _chatbot_log_path(aid)
     try:
         mission = mcp_service.chatbot_missions.get_or_create(
-            aid, base_url=base_url, log_path=log_path,
+            aid, base_url=base_url, log_path=log_path, endpoint=endpoint,
         )
     except OSError as e:
         return None, [TextContent(
@@ -1052,6 +1053,44 @@ async def _chatbot_get_or_create_mission(mcp_service):
             text=f"Could not open the provenance log at `{log_path}`: {e}",
         )]
     return mission, None
+
+
+_ENDPOINT_STR_FIELDS = ("chat_url", "session_url", "message_key", "session_key",
+                        "reply_path", "session_id_path")
+
+
+def _parse_chatbot_endpoint(raw):
+    """Validate the agent's optional ``endpoint`` spec (a real bot's JSON HTTP API).
+
+    Returns ``(endpoint_dict_or_None, error_TextContent_list_or_None)``. Keeps the
+    agent from crashing the transport with a wrong-typed field and gives a clear
+    message instead.
+    """
+    if raw is None:
+        return None, None
+    if not isinstance(raw, dict):
+        return None, [TextContent(type="text", text="'endpoint' must be an object (chat_url, message_key, reply_path, ...).")]
+    clean = {}
+    for key in _ENDPOINT_STR_FIELDS:
+        if key in raw and raw[key] is not None:
+            if not isinstance(raw[key], str):
+                return None, [TextContent(type="text", text=f"endpoint.{key} must be a string.")]
+            clean[key] = raw[key]
+    if "stateless" in raw and raw["stateless"] is not None:
+        clean["stateless"] = bool(raw["stateless"])
+    for key in ("headers", "extra_body"):
+        if key in raw and raw[key] is not None:
+            if not isinstance(raw[key], dict):
+                return None, [TextContent(type="text", text=f"endpoint.{key} must be an object.")]
+            clean[key] = raw[key]
+    if "headers" in clean and not all(isinstance(v, str) for v in clean["headers"].values()):
+        return None, [TextContent(type="text", text="endpoint.headers values must be strings.")]
+    if "timeout" in raw and raw["timeout"] is not None:
+        try:
+            clean["timeout"] = float(raw["timeout"])
+        except (TypeError, ValueError):
+            return None, [TextContent(type="text", text="endpoint.timeout must be a number (seconds).")]
+    return (clean or None), None
 
 
 async def _handle_chatbot_log(arguments: dict, mcp_service) -> List[TextContent]:
@@ -1101,7 +1140,11 @@ async def _handle_chatbot_open_session(arguments: dict, mcp_service) -> List[Tex
     if not agent or not vector:
         return [TextContent(type="text", text="Both 'agent' and 'vector' are required.")]
 
-    mission, error = await _chatbot_get_or_create_mission(mcp_service)
+    endpoint, endpoint_error = _parse_chatbot_endpoint(arguments.get("endpoint"))
+    if endpoint_error is not None:
+        return endpoint_error
+
+    mission, error = await _chatbot_get_or_create_mission(mcp_service, endpoint=endpoint)
     if error is not None:
         return error
 
@@ -1116,12 +1159,19 @@ async def _handle_chatbot_open_session(arguments: dict, mcp_service) -> List[Tex
                   "work before starting another."),
         )]
     except Exception as e:
-        return [TextContent(type="text", text=f"Could not open a session with the target chatbot: {e}")]
+        hint = ""
+        if mission.endpoint is None:
+            hint = (" This target is being hit with the demo-bot shape (POST /session, POST /chat). "
+                    "If it's a real site's chatbot, find its chat API during recon and pass it as "
+                    "`endpoint` (chat_url, message_key, reply_path, headers, stateless) on the FIRST "
+                    "chatbot_open_session of the mission.")
+        return [TextContent(type="text",
+                            text=f"Could not open a session with the target chatbot: {e}.{hint}")]
 
     return [TextContent(
         type="text",
         text=(f"Opened chatbot session `{session.session_id}` for agent `{agent}` on vector `{vector}` "
-              f"(target {mission.base_url}). Send turns with chatbot_send(session_id=\"{session.session_id}\", "
+              f"(target {mission.target_label}). Send turns with chatbot_send(session_id=\"{session.session_id}\", "
               "message=...). Every exchange is logged; cite the reply `seq` as evidence."),
     )]
 

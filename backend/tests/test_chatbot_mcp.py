@@ -254,6 +254,57 @@ async def test_open_session_handler_validates_arguments(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
+# Endpoint spec: the agent pointing the pipe at a real bot's own HTTP API
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.asyncio
+async def test_open_session_handler_stores_endpoint_and_shows_chat_url(tmp_path):
+    svc = FakeMcpService(_assessment(tmp_path))
+    endpoint = {"chat_url": "https://site.test/api/chat", "message_key": "q", "reply_path": "data.answer"}
+    out = await mcp_handlers._handle_chatbot_open_session(
+        {"agent": "atk1", "vector": "v", "endpoint": endpoint}, svc)
+    text = out[0].text
+    assert "fs1" in text
+    # The reply names what it actually hits (the configured chat URL), not the base.
+    assert "https://site.test/api/chat" in text
+    mission = svc.chatbot_missions.get(1)
+    assert mission.endpoint == endpoint
+    assert mission.target_label == "https://site.test/api/chat"
+
+
+@pytest.mark.asyncio
+async def test_open_session_handler_endpoint_fixed_on_first_open(tmp_path):
+    svc = FakeMcpService(_assessment(tmp_path))
+    first = {"chat_url": "https://site.test/api/chat"}
+    await mcp_handlers._handle_chatbot_open_session({"agent": "atk1", "vector": "v", "endpoint": first}, svc)
+    # A later open with a different endpoint is ignored — the mission is already fixed.
+    await mcp_handlers._handle_chatbot_open_session(
+        {"agent": "atk1", "vector": "v2", "endpoint": {"chat_url": "https://other.test/x"}}, svc)
+    assert svc.chatbot_missions.get(1).endpoint == first
+
+
+@pytest.mark.asyncio
+async def test_open_session_handler_endpoint_allows_missing_target_domain(tmp_path):
+    # No scope domain, but the agent supplies chat_url -> still opens (no "target URL" error).
+    svc = FakeMcpService(_assessment(tmp_path, target_domains=[]))
+    out = await mcp_handlers._handle_chatbot_open_session(
+        {"agent": "atk1", "vector": "v", "endpoint": {"chat_url": "https://site.test/api/chat"}}, svc)
+    assert "target chatbot URL" not in out[0].text
+    assert "fs1" in out[0].text
+
+
+@pytest.mark.asyncio
+async def test_open_session_handler_rejects_bad_endpoint(tmp_path):
+    svc = FakeMcpService(_assessment(tmp_path))
+    out = await mcp_handlers._handle_chatbot_open_session(
+        {"agent": "atk1", "vector": "v", "endpoint": "https://site.test"}, svc)   # must be an object
+    assert "must be an object" in out[0].text
+    out2 = await mcp_handlers._handle_chatbot_open_session(
+        {"agent": "atk1", "vector": "v", "endpoint": {"headers": {"X": 1}}}, svc)  # header value not a string
+    assert "headers" in out2[0].text
+
+
+# --------------------------------------------------------------------------- #
 # The provenance log: where it lands, and reading it back (chatbot_log)
 # --------------------------------------------------------------------------- #
 

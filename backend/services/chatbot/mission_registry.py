@@ -29,7 +29,7 @@ from services.chatbot.harness import (
     Reply,
     Transport,
 )
-from services.chatbot.transport import HttpTransport
+from services.chatbot.transport import build_transport
 
 
 def resolve_target_base_url(assessment_data: dict) -> Optional[str]:
@@ -72,9 +72,20 @@ class ChatbotMission:
     store: ConversationStore
     transport: Transport
     limits: MissionLimits
+    # The endpoint spec the agent gave (a real bot's JSON HTTP API), or None for
+    # the demo-bot default. Fixed at mission creation; kept for display.
+    endpoint: Optional[dict] = None
     sessions: Dict[str, HarnessSession] = field(default_factory=dict)
     _agents_seen: Set[str] = field(default_factory=set)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    @property
+    def target_label(self) -> str:
+        """What the conversation actually hits — the configured chat URL if any,
+        otherwise the demo-bot base URL."""
+        if self.endpoint and self.endpoint.get("chat_url"):
+            return self.endpoint["chat_url"]
+        return self.base_url
 
     def open_session(self, *, agent: str, vector: str) -> HarnessSession:
         """Open a fresh conversation for ``agent`` working ``vector``.
@@ -127,8 +138,9 @@ class ChatbotMissionRegistry:
     is reused across every tool call of the engagement.
 
     ``transport_factory`` is injectable so tests can supply a fake transport
-    instead of :class:`HttpTransport`; in production it defaults to an HTTP
-    transport pointed at the mission's base URL.
+    (called as ``factory(base_url)``). In production none is injected: the
+    transport is built from the mission's base URL and the agent's endpoint spec
+    via :func:`~services.chatbot.transport.build_transport`.
     """
 
     def __init__(
@@ -138,7 +150,7 @@ class ChatbotMissionRegistry:
     ) -> None:
         self._missions: Dict[int, ChatbotMission] = {}
         self._lock = threading.Lock()
-        self._transport_factory = transport_factory or (lambda base_url: HttpTransport(base_url))
+        self._transport_factory = transport_factory
 
     def get(self, assessment_id: int) -> Optional[ChatbotMission]:
         with self._lock:
@@ -151,24 +163,32 @@ class ChatbotMissionRegistry:
         base_url: str,
         log_path: Path,
         limits: Optional[MissionLimits] = None,
+        endpoint: Optional[dict] = None,
     ) -> ChatbotMission:
         """Return the mission for ``assessment_id``, creating it on first use.
 
-        The first caller fixes the base URL, log path and limits; later callers
-        get the very same governor + store, which is the whole point.
+        The first caller fixes the base URL, log path, limits and endpoint spec;
+        later callers get the very same governor + store (and the same endpoint),
+        which is the whole point. ``endpoint`` is the agent's description of a real
+        bot's JSON HTTP API; None means the demo-bot default shape.
         """
         with self._lock:
             mission = self._missions.get(assessment_id)
             if mission is not None:
                 return mission
             effective_limits = limits or MissionLimits()
+            if self._transport_factory is not None:
+                transport = self._transport_factory(base_url)   # tests: fake bot
+            else:
+                transport = build_transport(base_url, endpoint)
             mission = ChatbotMission(
                 base_url=base_url,
                 log_path=Path(log_path),
                 governor=MissionGovernor(effective_limits),
                 store=ConversationStore(Path(log_path)),
-                transport=self._transport_factory(base_url),
+                transport=transport,
                 limits=effective_limits,
+                endpoint=endpoint or None,
             )
             self._missions[assessment_id] = mission
             return mission
