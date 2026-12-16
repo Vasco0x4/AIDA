@@ -4,6 +4,7 @@ import commandSettingsService from '../services/commandSettingsService';
 
 const PendingCommandsContext = createContext(null);
 
+// eslint-disable-next-line react-refresh/only-export-components -- the provider's hook lives with it
 export const usePendingCommands = () => {
     const context = useContext(PendingCommandsContext);
     if (!context) {

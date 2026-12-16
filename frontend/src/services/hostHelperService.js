@@ -54,7 +54,7 @@ export const openFolderOnHost = async (path) => {
         return response.data;
     } catch (error) {
         if (error.code === 'ECONNREFUSED' || error.code === 'ERR_NETWORK') {
-            throw new Error('Host helper not running. Start it with: python3 tools/helper.py');
+            throw new Error('The AIDA helper is not running: run `aida restart` on the AIDA machine.');
         }
         throw error;
     }
@@ -112,16 +112,10 @@ export const launchCommand = (assessmentName, mode = 'agent') => (
  * @returns {Promise<{success: boolean, error?: string}>}
  */
 export const launchAidaOnHost = async (assessmentName, mode = 'cli') => {
-    const response = await postToHelper(
-        '/launch',
-        { assessment_name: assessmentName, mode },
-        5000,
-    );
+    const body = { assessment_name: assessmentName, mode };
+    const response = await postToHelper('/launch', body, 5000);
     return response.data;
 };
-
-/** Open a terminal running `aida run "<assessment>"` (sandboxed agent). */
-export const launchAgentOnHost = (assessmentName) => launchAidaOnHost(assessmentName, 'agent');
 
 // Backward-compat alias — old code still imports under the previous name
 export const isFolderOpenerAvailable = isHostHelperAvailable;
@@ -130,7 +124,6 @@ export default {
     openFolderOnHost,
     isHostHelperAvailable,
     launchAidaOnHost,
-    launchAgentOnHost,
     canLaunchOnHost,
     launchCommand,
 };

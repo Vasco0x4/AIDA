@@ -23,7 +23,7 @@ PENTEST = {"Id": "a" * 64, "Name": "/aida-pentest", "Config": {"Labels": {}},
            "Mounts": [{"Type": "bind", "Source": "/home/alice/.aida/workspaces",
                        "Destination": "/workspace"}]}
 AGENT = {"Id": "b" * 64, "Name": "/aida-agent-3",
-         "Config": {"Labels": {"aida.sandbox": "2", "aida.runner": "1"}}, "Mounts": []}
+         "Config": {"Labels": {"aida.sandbox": "3", "aida.runner": "1"}}, "Mounts": []}
 EXEGOL = {"Id": "c" * 64, "Name": "/exegol-default", "Config": {"Labels": {}}, "Mounts": []}
 RUNNER = {"Id": "d" * 64, "Name": "/aida_runner", "Config": {"Labels": {}},
           "Mounts": [{"Type": "bind", "Source": "/var/run/docker.sock",
@@ -429,6 +429,17 @@ def test_privileged_exec_is_refused(server, engine):
                               dict(EXEC_BODY, Privileged=True))
     assert status == 403 and "privileged" in payload["message"]
     assert engine.execs == {}
+
+
+@pytest.mark.parametrize("user", ["root", "0", "0:0", "root:aida", "nobody"])
+def test_agent_containers_only_exec_as_their_own_user(server, engine, user):
+    status, payload, _ = call(server, "POST", "/v1.47/containers/aida-agent-3/exec",
+                              dict(EXEC_BODY, User=user))
+    assert status == 403 and "its own user" in payload["message"]
+    assert engine.execs == {}
+    assert create_exec(server, container="aida-agent-3", body=dict(EXEC_BODY, User="aida"))
+    # The pentest container keeps its root user (it has no sandbox label).
+    assert create_exec(server, body=dict(EXEC_BODY, User="root"))
 
 
 @pytest.mark.parametrize("body", [

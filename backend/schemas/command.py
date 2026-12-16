@@ -54,6 +54,9 @@ class CommandResponse(BaseModel):
     status: Optional[str]  # completed, failed, timeout, running
     command_type: Optional[str] = 'shell'  # 'shell' | 'python'
     source_code: Optional[str] = None      # Raw Python code (for python_exec)
+    # The agent's worker that ran it, and its mission ("API api.acme.test")
+    agent_id: Optional[str] = None
+    agent_mission: Optional[str] = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

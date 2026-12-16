@@ -21,6 +21,7 @@ export function WebSocketProvider({ children, assessmentId = null }) {
  * Hook to access WebSocket context
  * @returns {Object} WebSocket methods and state
  */
+// eslint-disable-next-line react-refresh/only-export-components -- the provider's hook lives with it
 export function useWebSocketContext() {
   const context = useContext(WebSocketContext);
   if (!context) {

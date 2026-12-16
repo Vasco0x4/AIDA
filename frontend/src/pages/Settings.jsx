@@ -18,14 +18,12 @@ import {
   Sun,
   FolderOpen,
   Bell,
-  Key,
   Cpu,
 } from '../components/icons';
 import apiClient from '../services/api';
 import workspaceService from '../services/workspaceService';
 import notificationService from '../services/notificationService';
 import { useTheme } from '../contexts/ThemeContext';
-import McpAccessSection from '../components/common/McpAccessSection';
 import AiSettingsSection from '../components/settings/AiSettingsSection';
 import { useSetting } from '../hooks/useSetting';
 
@@ -38,11 +36,11 @@ const DOCS_BASE_URL = /^https?:\/\//.test(_apiBase)
 
 const Settings = () => {
   const { theme, toggleTheme, isDark, primaryColor, setPrimaryColor, colorThemes } = useTheme();
-  // ?tab=ai opens a tab directly (links from the agent console).
+  // ?tab=ai opens a tab directly.
   const [searchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState(() => {
     const tab = searchParams.get('tab');
-    return ['general', 'ai', 'tools', 'notifications', 'mcp', 'about'].includes(tab) ? tab : 'general';
+    return ['general', 'ai', 'tools', 'notifications', 'about'].includes(tab) ? tab : 'general';
   });
   const [systemStatus, setSystemStatus] = useState({
     backend: { status: 'checking', latency: 0, version: '' },
@@ -517,7 +515,6 @@ const Settings = () => {
     { id: 'ai', label: 'AI', icon: Cpu },
     { id: 'tools', label: 'Tools', icon: Terminal },
     { id: 'notifications', label: 'Notifications', icon: Bell },
-    { id: 'mcp', label: 'MCP Access', icon: Key },
     { id: 'about', label: 'About', icon: Info }
   ];
 
@@ -1087,7 +1084,7 @@ const Settings = () => {
                         Open Workspace Folder
                       </div>
                       <div className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
-                        Opens /workspace directory in file explorer
+                        Opens ~/.aida/workspaces on the AIDA machine
                       </div>
                     </div>
                   </div>
@@ -1126,10 +1123,10 @@ const Settings = () => {
               </div>
             </div>
 
-            {/* Exegol Configuration */}
+            {/* Pentest container */}
             {systemInfo && (
               <div>
-                <h2 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 mb-3">Exegol Configuration</h2>
+                <h2 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 mb-3">Pentest Container</h2>
 
                 <div className="bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg p-4">
                   <div className="mb-3">
@@ -1225,7 +1222,7 @@ const Settings = () => {
                     </div>
 
                     <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-2">
-                      Default container for new assessments. Change per-assessment using the container badge.
+                      Default container for new assessments. Change per-assessment using the container badge. The agent (Open in terminal) only works in aida-pentest: an assessment in an Exegol container can&apos;t use it.
                     </p>
 
                     {/* Success/Error Message */}
@@ -1404,7 +1401,6 @@ const Settings = () => {
         {activeTab === 'ai' && <AiSettingsSection />}
 
         {/* TAB: MCP ACCESS */}
-        {activeTab === 'mcp' && <McpAccessSection />}
 
         {/* TAB 4: ABOUT */}
         {activeTab === 'about' && (
@@ -1470,9 +1466,9 @@ const Settings = () => {
                     </div>
                   </div>
 
-                  {/* Exegol Container Status */}
+                  {/* Pentest container status */}
                   <div className="p-3 flex items-center justify-between">
-                    <span className="text-xs text-neutral-600 dark:text-neutral-400">Exegol Container</span>
+                    <span className="text-xs text-neutral-600 dark:text-neutral-400">Pentest container</span>
                     <div className="flex items-center gap-2">
                       <span className="text-xs text-neutral-500 dark:text-neutral-400 max-w-[120px] truncate">{systemStatus.exegol.container || systemInfo.container_name}</span>
                       {systemStatus.exegol.running ? (

@@ -7,6 +7,10 @@ AIDA_STATE_DIR="$AIDA_ROOT/.aida"
 # Web UI port: AIDA_PORT if set, else the one remembered by the last
 # `AIDA_PORT=... aida start`, else 31337.
 AIDA_PORT="${AIDA_PORT:-$(cat "$AIDA_STATE_DIR/port" 2>/dev/null || echo 31337)}"
+# Address the web UI listens on, remembered the same way: 0.0.0.0 (the
+# network) unless started with AIDA_BIND=127.0.0.1.
+AIDA_BIND="${AIDA_BIND:-$(cat "$AIDA_STATE_DIR/bind" 2>/dev/null || echo 0.0.0.0)}"
+export AIDA_BIND
 AIDA_SETUP_CODE_FILE="$AIDA_STATE_DIR/setup-code"
 AIDA_BACKEND_URL="http://127.0.0.1:8000"
 
@@ -70,7 +74,7 @@ detect_compose() {
         die "Docker Compose v2 is missing." \
             "Docker Desktop and OrbStack include it. On Linux: sudo apt install docker-compose-plugin (or your distro's equivalent)."
     fi
-    COMPOSE=("${COMPOSE_BIN[@]}" --project-directory "$AIDA_ROOT" -f "$AIDA_ROOT/docker-compose.yml")
+    COMPOSE=("${COMPOSE_BIN[@]}" -p aida --project-directory "$AIDA_ROOT" -f "$AIDA_ROOT/docker-compose.yml")
 }
 
 # Runs docker compose on the main stack: compose ps, compose logs, ...
@@ -134,6 +138,16 @@ sync_postgres_password() {
     } | docker exec -i "$container" psql -X -q -U "$user" -d postgres >/dev/null 2>&1
 }
 
+# Postgres creates its user and database from POSTGRES_USER / POSTGRES_DB
+# (docker-compose.yml): the backend's, from backend/.env, not the defaults.
+export_postgres_names() {
+    local value
+    value=$(env_value POSTGRES_USER "$AIDA_ROOT/backend/.env"); [[ -n "$value" ]] && export POSTGRES_USER="$value"
+    value=$(env_value POSTGRES_DB "$AIDA_ROOT/backend/.env"); [[ -n "$value" ]] && export POSTGRES_DB="$value"
+    return 0
+}
+export_postgres_names
+
 container_state() {
     docker inspect -f '{{.State.Status}}' "$1" 2>/dev/null || true
 }
@@ -147,8 +161,12 @@ container_health() {
 port_owner() {
     local port=$1 proc=""
     if command -v lsof >/dev/null 2>&1; then
-        proc=$(lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null | awk 'NR==2 {print $1}')
-    elif command -v ss >/dev/null 2>&1; then
+        # Only a real lsof's table (BusyBox's ignores the filters and lists
+        # every open file: its PID 1 was taken for a program name).
+        proc=$(lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null \
+            | awk 'NR==1 && $1 != "COMMAND" {exit} NR==2 {print $1}')
+    fi
+    if [[ -z "$proc" ]] && command -v ss >/dev/null 2>&1; then
         proc=$(ss -tlnpH "sport = :$port" 2>/dev/null | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | head -1)
     fi
     if [[ -n "$proc" ]] && ! echo "$proc" | grep -qiE 'orbstack|com\.docke|docker|vpnkit|rootlessk'; then
@@ -199,7 +217,7 @@ print_urls() {
     local ip
     ip=$(lan_ip)
     echo "  Web UI     ${BOLD}https://localhost:${AIDA_PORT}${NC}"
-    if [[ -n "$ip" && "${AIDA_BIND:-0.0.0.0}" == "0.0.0.0" ]]; then
+    if [[ -n "$ip" && "$AIDA_BIND" == "0.0.0.0" ]]; then
         echo "  Network    https://${ip}:${AIDA_PORT}"
     fi
 }
