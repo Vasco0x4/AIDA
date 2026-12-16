@@ -687,5 +687,6 @@ export {
     SidebarRail,
     SidebarSeparator,
     SidebarTrigger,
+    // eslint-disable-next-line react-refresh/only-export-components -- the provider's hook lives with it
     useSidebar,
 }

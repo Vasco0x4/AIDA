@@ -12,10 +12,7 @@ import CredentialsManager from '../components/assessment/CredentialsManager';
 import ContextDocumentsPanel from '../components/assessment/ContextDocumentsPanel';
 import AttackTimeline from '../components/assessment/AttackTimeline';
 import SendReportModal from '../components/assessment/SendReportModal';
-import LaunchAgentMenu from '../components/assessment/LaunchAgentMenu';
-import AgentStatusPill from '../components/agent/AgentStatusPill';
-import { useAgentStatus } from '../hooks/useAgentStatus';
-import { effectiveAgentState } from '../utils/agentStatus';
+import OpenInTerminalButton from '../components/assessment/OpenInTerminalButton';
 
 import ChangeContainerModal from '../components/workspace/ChangeContainerModal';
 import MethodologyReport from '../components/assessment/MethodologyReport';
@@ -73,10 +70,9 @@ const AssessmentDetail = () => {
 
   // WebSocket connection for real-time updates
   const { subscribe } = useWebSocket(id);
-  const agentStatus = useAgentStatus(id, subscribe);
   const location = useLocation();
 
-  // Links like #card-12 or #command-history (agent console, search) land
+  // Links like #card-12 or #command-history (search) land
   // once the data is there.
   useEffect(() => {
     if (loading || !location.hash) return undefined;
@@ -384,7 +380,7 @@ const AssessmentDetail = () => {
   return (
     <div className="max-w-7xl mx-auto p-6 space-y-4">
       {/* Header compact */}
-      <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-700 pb-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 dark:border-neutral-700 pb-4">
         <div className="flex items-center gap-3">
           <Link
             to="/assessments"
@@ -395,16 +391,7 @@ const AssessmentDetail = () => {
           </Link>
           <div className="h-5 w-px bg-neutral-200 dark:bg-neutral-700" />
           <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-lg font-semibold text-gray-900 dark:text-neutral-100">{assessment.name}</h1>
-              {agentStatus.available && agentStatus.status?.session && (
-                <AgentStatusPill
-                  state={effectiveAgentState({ statusAvailable: true, status: agentStatus.status })}
-                  to={`/assessments/${id}/agent`}
-                  prefix="Agent · "
-                />
-              )}
-            </div>
+            <h1 className="text-lg font-semibold text-gray-900 dark:text-neutral-100">{assessment.name}</h1>
             <div className="flex items-center gap-2 text-sm text-gray-500 dark:text-neutral-400">
               <span>{assessment.client_name || 'No client'}</span>
               {assessment.environment && assessment.environment !== 'non_specifie' && (
@@ -436,7 +423,7 @@ const AssessmentDetail = () => {
             </div>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <button
             onClick={() => setShowImportModal(true)}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-neutral-700 dark:text-neutral-300 bg-neutral-50 dark:bg-neutral-700/50 border border-neutral-200 dark:border-neutral-600 hover:bg-neutral-100 dark:hover:bg-neutral-700 hover:border-neutral-300 dark:hover:border-neutral-500 rounded-md transition-colors"
@@ -445,7 +432,7 @@ const AssessmentDetail = () => {
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
             </svg>
-            <span>Import</span>
+            <span className="hidden lg:inline">Import</span>
           </button>
           <button
             onClick={handleOpenWorkspace}
@@ -456,12 +443,12 @@ const AssessmentDetail = () => {
             {openingWorkspace ? (
               <>
                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                <span>Opening...</span>
+                <span className="hidden lg:inline">Opening...</span>
               </>
             ) : (
               <>
                 <FolderOpen className="w-3.5 h-3.5" />
-                <span>Workspace</span>
+                <span className="hidden lg:inline">Workspace</span>
               </>
             )}
           </button>
@@ -476,12 +463,12 @@ const AssessmentDetail = () => {
               {exportingPdf ? (
                 <>
                   <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                  <span>Generating...</span>
+                  <span className="hidden lg:inline">Generating...</span>
                 </>
               ) : (
                 <>
                   <Download className="w-3.5 h-3.5" />
-                  <span>PDF</span>
+                  <span className="hidden lg:inline">PDF</span>
                 </>
               )}
             </button>
@@ -526,9 +513,13 @@ const AssessmentDetail = () => {
             title="Send report via Telegram, Slack, or Email"
           >
             <Send className="w-3.5 h-3.5" />
-            <span>Send</span>
+            <span className="hidden lg:inline">Send</span>
           </button>
-          <LaunchAgentMenu assessmentId={id} assessmentName={assessment.name} />
+          <OpenInTerminalButton
+            assessmentName={assessment.name}
+            containerName={assessment.container_name}
+            onChangeContainer={() => setShowChangeContainerModal(true)}
+          />
         </div>
       </div>
 

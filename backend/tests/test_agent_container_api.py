@@ -118,7 +118,7 @@ async def test_post_creates_the_container_with_a_bound_key(stack, admin, assessm
     body = resp.json()
     assert body == {
         "state": "running", "name": f"aida-agent-{assessment.id}", "image": AGENT_IMAGE,
-        "sandbox": "2", "created_at": "2026-11-27T17:02:03.123456+00:00", "outdated": None,
+        "sandbox": "3", "created_at": "2026-11-27T17:02:03.123456+00:00", "outdated": None,
         "update_available": False, "memory_bytes": 4 * 1024**3, "cap_add": ["NET_RAW"],
         "created": True,
     }
@@ -185,7 +185,7 @@ async def test_container_made_by_aida_run_is_not_replaced_silently(stack, admin,
         "Image": docker.images[AGENT_IMAGE]["Id"],
         "Config": {"Image": AGENT_IMAGE, "Env": docker.images[AGENT_IMAGE]["Config"]["Env"],
                    "Labels": {"aida.role": "agent", "aida.assessment.id": str(assessment.id),
-                              "aida.sandbox": "2"},
+                              "aida.sandbox": "3"},
                    "Cmd": ["sleep", "infinity"], "Entrypoint": None, "User": "",
                    "WorkingDir": "/workspace/Acme_Corp"},
         "HostConfig": {"NetworkMode": f"aida-agent-net-{assessment.id}", "Init": True,

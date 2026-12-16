@@ -22,7 +22,7 @@ const CardsTable = ({ cards, assessmentId, onUpdate, hideAddButton = false, exte
     setCheckedCards(prev => {
       const next = new Set(prev);
       next.has(cardId) ? next.delete(cardId) : next.add(cardId);
-      try { localStorage.setItem(CHECKED_KEY(assessmentId), JSON.stringify([...next])); } catch {}
+      try { localStorage.setItem(CHECKED_KEY(assessmentId), JSON.stringify([...next])); } catch { /* storage full or disabled: not kept */ }
       return next;
     });
   };

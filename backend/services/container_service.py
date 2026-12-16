@@ -4,16 +4,14 @@ Container Service - Command execution + database logging layer.
 This service is the public entry point used by API routes (commands.py,
 pending_commands.py). It handles:
 
-  - Resolving the active execution target (container name or "localhost")
+  - Resolving the active execution target (container name)
   - Creating/refreshing workspaces for an assessment
   - Executing shell / Python / HTTP-request commands
   - Logging every command to `CommandHistory` and broadcasting results
     over the WebSocket manager
 
 The "how do I actually run a command" part is delegated to an
-`ExecutionBackend` (see `services/execution/`). In container mode that's
-a docker-exec wrapper; in localhost mode it's a Unix-socket call to the
-aida-host-agent daemon on the host. This service layer is agnostic.
+`ExecutionBackend` (see `services/execution/`), a docker-exec wrapper.
 """
 import asyncio
 import json
@@ -48,16 +46,9 @@ class ContainerService:
     """Public command-execution API used by the FastAPI routes."""
 
     def __init__(self):
-        # In container mode, this is the Docker container name (aida-pentest
-        # or an Exegol variant). In localhost mode, it's the synthetic
-        # "localhost" label so UI filters, CommandHistory rows, and logs
-        # have a consistent value to key on.
-        self.current_container: Optional[str] = (
-            settings.LOCALHOST_CONTAINER_LABEL
-            if settings.DEPLOYMENT_MODE == "localhost"
-            else settings.DEFAULT_CONTAINER_NAME
-        )
-        # Discovery cache (container mode only — localhost has no list).
+        # The Docker container name (aida-pentest or an Exegol variant).
+        self.current_container: Optional[str] = settings.DEFAULT_CONTAINER_NAME
+        # Discovery cache.
         self.containers_cache: List[Dict[str, Any]] = []
         self.cache_timestamp: float = 0
         self.cache_ttl: int = 30
@@ -104,34 +95,13 @@ class ContainerService:
         return out
 
     def _get_backend(self, container_name: Optional[str] = None) -> ExecutionBackend:
-        """Build the execution backend matching the current deployment mode."""
+        """Build the execution backend for the given (or current) container."""
         return get_execution_backend(container_name or self.current_container)
 
-    # ========== Container discovery (container mode only) ==========
+    # ========== Container discovery ==========
 
     async def discover_containers(self, force_refresh: bool = False) -> List[Dict[str, Any]]:
-        """List candidate pentest containers on this host.
-
-        In localhost mode there's no list to return — the single target is
-        the host itself, surfaced as a synthetic "localhost" entry so any
-        upstream UI or logic that iterates containers keeps working.
-        """
-        if settings.DEPLOYMENT_MODE == "localhost":
-            # Report the host-agent's health as the "status" of the
-            # synthetic container. Makes the Settings UI show a red dot
-            # when the daemon isn't reachable.
-            backend = self._get_backend(settings.LOCALHOST_CONTAINER_LABEL)
-            health = await backend.validate_ready()
-            status = "running" if health.get("success") else "unreachable"
-            return [
-                {
-                    "name": settings.LOCALHOST_CONTAINER_LABEL,
-                    "image": "(host)",
-                    "status": status,
-                    "id": "localhost",
-                }
-            ]
-
+        """List candidate pentest containers on this host."""
         current_time = time.time()
         if (
             not force_refresh
@@ -177,18 +147,7 @@ class ContainerService:
         return containers
 
     async def select_container(self, container_name: str) -> Dict[str, Any]:
-        """Pick the active execution target.
-
-        Only meaningful in container mode. Localhost mode is single-target
-        so we accept the request silently and keep the label.
-        """
-        if settings.DEPLOYMENT_MODE == "localhost":
-            self.current_container = settings.LOCALHOST_CONTAINER_LABEL
-            return {
-                "success": True,
-                "message": "Running in localhost mode — single-target",
-            }
-
+        """Pick the active execution target."""
         containers = await self.discover_containers()
         if any(c["name"] == container_name for c in containers):
             self.current_container = container_name
@@ -225,17 +184,11 @@ class ContainerService:
     ) -> str:
         """Pick the execution target for this request.
 
-        Container mode:
           0. The assessment's own agent container (`aida run`), if running.
           1. PlatformSettings.container_name (UI override).
           2. settings.DEFAULT_CONTAINER_NAME.
           3. First running container matching CONTAINER_PREFIX_FILTER.
-
-        Localhost mode: always returns the synthetic "localhost" label.
         """
-        if settings.DEPLOYMENT_MODE == "localhost":
-            return settings.LOCALHOST_CONTAINER_LABEL
-
         if assessment_id is not None:
             agent_container = f"{settings.AGENT_CONTAINER_PREFIX}{assessment_id}"
             # Bypass the discovery cache: the container may have been
@@ -283,8 +236,7 @@ class ContainerService:
         """Make sure the assessment's workspace directory exists and return its path.
 
         Creates the workspace on first encounter and repairs it if the user
-        rebuilt the container / switched deployment modes and the directory
-        went missing.
+        rebuilt the container and the directory went missing.
         """
         if not assessment:
             return None
@@ -543,15 +495,14 @@ class ContainerService:
                     await db.rollback()
             return command_log
 
-    # ========== HTTP-request helper (mode-agnostic) ==========
+    # ========== HTTP-request helper ==========
 
     def _generate_http_python_script(self, params) -> str:
         """Generate a Python requests script from HttpRequestRequest params.
 
-        The script is piped via stdin to `python3 -` on whatever backend
-        we're using. Output format is human-readable: status line, headers,
-        optional cookies, body. Identical across container and localhost
-        modes — the script doesn't know or care where it runs.
+        The script is piped via stdin to `python3 -` in the container.
+        Output format is human-readable: status line, headers, optional
+        cookies, body.
         """
         import json as _json
 
@@ -656,7 +607,7 @@ except Exception as _e:
         """Execute an HTTP request via the generated Python script.
 
         Generates a Python script from the structured HttpRequestRequest params,
-        then hands it to backend.exec_python() (docker exec or host-agent). Stores
+        then hands it to backend.exec_python() (docker exec). Stores
         command_type='http' in CommandHistory with a human-readable command field
         ('HTTP POST http://target') and the generated Python script in source_code.
         """
@@ -744,13 +695,10 @@ except Exception as _e:
             ├── scripts/
             └── context/
 
-        In container mode the base is `/workspace` inside the pentest
-        container (bind-mounted to `~/.aida/workspaces` on the host).
-        In localhost mode the base is the same `/workspace` path but the
-        host-agent resolves it against the real host filesystem — start.sh
-        creates the directory if it doesn't exist and wires the mount.
+        The base is `/workspace` inside the pentest container (bind-mounted
+        to `~/.aida/workspaces` on the host).
         """
-        if settings.DEPLOYMENT_MODE != "localhost" and db:
+        if db:
             container_setting = (
                 db.query(PlatformSettings)
                 .filter(PlatformSettings.key == "container_name")
@@ -764,12 +712,7 @@ except Exception as _e:
         safe_name = assessment_name.replace(" ", "_")
         safe_name = "".join(c for c in safe_name if c.isalnum() or c in ("_", "-"))
 
-        base = (
-            settings.LOCALHOST_WORKSPACE_BASE
-            if settings.DEPLOYMENT_MODE == "localhost"
-            else settings.CONTAINER_WORKSPACE_BASE
-        )
-        workspace_path = f"{base}/{safe_name}"
+        workspace_path = f"{settings.CONTAINER_WORKSPACE_BASE}/{safe_name}"
 
         backend = self._get_backend()
         subdirs = ["recon", "exploits", "loot", "notes", "scripts", "context"]

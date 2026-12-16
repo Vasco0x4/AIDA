@@ -2,6 +2,10 @@
 """
 aida-runner: the only AIDA service with access to Docker.
 
+It also serves the backend's allowlisted Docker API for the legacy features
+(aida_docker_proxy.py, on a second socket: exec, inspect, list and start of
+the pentest containers, nothing else), when AIDA_DOCKER_PROXY_LISTEN is set.
+
 The backend asks it for agent containers (one per assessment) through a
 small HTTP API with a shared secret. In docker-compose.yml the runner has no
 network at all: it listens on a Unix socket in a volume that only the
@@ -23,7 +27,6 @@ API (JSON bodies, header `Authorization: Bearer $AIDA_RUNNER_SECRET`):
     POST /v1/remove          {"assessment_id"}: container, network, Claude volume
     POST /v1/status          {"assessment_id"}
     GET  /v1/list
-    POST /v1/kill_terminal   {"assessment_id"}: tmux kill-session -t aida
     GET  /healthz            no secret needed
 
 Errors are {"error": {"code", "message", "details"?}}.
@@ -68,10 +71,9 @@ DOCKER_API_VERSION = "1.45"
 # Endpoint gateway priorities need API 1.48 (Engine 28): used when available.
 GW_PRIORITY_API = (1, 48)
 # Version of the container isolation, also set as the aida.sandbox label by
-# agent/Dockerfile and checked by aida.py (AGENT_SANDBOX_VERSION).
-SANDBOX_VERSION = "2"
+# agent/Dockerfile. 3: sessions run in the terminal (aida-agent-init, no aida-agentd).
+SANDBOX_VERSION = "3"
 AGENT_USER = "aida"
-TMUX_SESSION = "aida"
 CLAUDE_DIR = f"/home/{AGENT_USER}/.claude"
 WORKSPACE_BASE = "/workspace"
 WORKSPACE_SUBDIRS = ("recon", "exploits", "loot", "notes", "scripts", "context")
@@ -310,7 +312,6 @@ OPERATIONS = {
     "stop": ("POST", {"assessment_id": True}),
     "remove": ("POST", {"assessment_id": True}),
     "status": ("POST", {"assessment_id": True}),
-    "kill_terminal": ("POST", {"assessment_id": True}),
     "list": ("GET", {}),
 }
 
@@ -1186,19 +1187,6 @@ class Runner:
         result.update(removed=removed, errors=errors)
         return result
 
-    def kill_terminal(self, assessment_id: int) -> dict:
-        """End the terminal's Claude session (tmux session `aida`), if any."""
-        names = self.names(assessment_id)
-        with self._lock(assessment_id):
-            container = self.docker.inspect_container(names.container)
-            killed = False
-            if container is not None and (container.get("State") or {}).get("Running"):
-                code, _ = self.docker.exec(container["Id"],
-                                           ["tmux", "kill-session", "-t", TMUX_SESSION],
-                                           AGENT_USER, timeout=30)
-                killed = code == 0
-        return {"assessment_id": assessment_id, "killed": killed}
-
     # --- housekeeping ----------------------------------------------------------------
 
     def reconcile(self) -> None:
@@ -1415,6 +1403,17 @@ def main() -> int:
         threading.Thread(target=_reconcile_forever, args=(runner, cfg.reconcile_seconds, stop),
                          daemon=True, name="reconcile").start()
 
+    proxy_server = None
+    if os.environ.get("AIDA_DOCKER_PROXY_LISTEN"):
+        import aida_docker_proxy
+        try:
+            proxy_server = aida_docker_proxy.serve_in_thread(
+                aida_docker_proxy.ProxyConfig.from_env())
+        except aida_docker_proxy.ConfigError as exc:
+            for line in str(exc).splitlines():
+                logger.error("docker proxy: %s", line)
+            return 2
+
     server = make_server(cfg, runner)
     # PID 1 in its container: without a handler, SIGTERM would be ignored.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
@@ -1426,10 +1425,22 @@ def main() -> int:
     finally:
         stop.set()
         server.server_close()
+        if proxy_server is not None:
+            proxy_server.server_close()
     return 0
+
+
+def healthcheck_all() -> int:
+    """The runner's API and, when it serves it, the Docker proxy."""
+    status = healthcheck(os.environ.get("AIDA_RUNNER_LISTEN", DEFAULT_LISTEN))
+    proxy_listen = os.environ.get("AIDA_DOCKER_PROXY_LISTEN")
+    if status == 0 and proxy_listen:
+        import aida_docker_proxy
+        status = aida_docker_proxy.healthcheck(proxy_listen)
+    return status
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--healthcheck"]:
-        sys.exit(healthcheck(os.environ.get("AIDA_RUNNER_LISTEN", DEFAULT_LISTEN)))
+        sys.exit(healthcheck_all())
     sys.exit(main())
