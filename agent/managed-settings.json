@@ -1,0 +1,30 @@
+{
+  "permissions": {
+    "deny": ["WebSearch"]
+  },
+  "skipWebFetchPreflight": true,
+  "allowManagedHooksOnly": true,
+  "env": {
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+    "DISABLE_AUTOUPDATER": "1"
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {"type": "command", "command": "/usr/local/bin/aida-hook", "timeout": 30}
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {"type": "command", "command": "/usr/local/bin/aida-hook", "timeout": 30}
+        ]
+      }
+    ]
+  }
+}

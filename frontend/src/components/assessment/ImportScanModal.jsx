@@ -1,4 +1,6 @@
 import { useState, useCallback } from 'react';
+import workspaceService from '../../services/workspaceService';
+import { openFolderOnHost } from '../../services/hostHelperService';
 import {
     Upload,
     FolderOpen,
@@ -28,8 +30,8 @@ const ImportScanModal = ({ assessmentId, onClose, onSuccess }) => {
     const [importStats, setImportStats] = useState(null);
     const [isDragging, setIsDragging] = useState(false);
 
-    // Workspaces folder path - will be fetched from backend/container
-    const [workspacesPath, setWorkspacesPath] = useState('~/.exegol/workspaces/');
+    // This assessment's workspace on the AIDA machine.
+    const [workspacesPath, setWorkspacesPath] = useState('~/.aida/workspaces/');
 
     // Handle file selection
     const handleFileSelect = (e) => {
@@ -77,12 +79,19 @@ const ImportScanModal = ({ assessmentId, onClose, onSuccess }) => {
     };
 
     const openWorkspacesFolder = async () => {
+        let hostPath = workspacesPath;
         try {
-            await apiClient.post('/system/open-folder', { path: workspacesPath });
-        } catch (err) {
-            // Fallback: show path to user
-            setError(`Open this folder manually: ${workspacesPath}`);
+            const result = await workspaceService.openAssessmentWorkspace(assessmentId);
+            if (result.success && result.host_path) {
+                hostPath = result.host_path;
+                setWorkspacesPath(hostPath);
+                const opened = await openFolderOnHost(hostPath);
+                if (opened.success) return;
+            }
+        } catch {
+            // No helper (another machine, or not started): show the path instead.
         }
+        setError(`Open this folder on the AIDA machine: ${hostPath}`);
     };
 
     // Parse uploaded files (Step 1 -> Step 2)

@@ -1,169 +1,208 @@
+# =============================================================================
+# AIDA — Docker Compose
+# =============================================================================
+# Started by `aida start` (or ./start.sh), which also creates backend/.env and
+# the setup code. Images come from Docker Hub, so nothing is built locally.
+#
+#   https://<this machine>:31337   web UI (Caddy, self-signed certificate;
+#                                  plain http:// on the same port redirects)
+#   127.0.0.1:8000                 backend API, for the CLI / MCP on this host
+#
+# Contributors: `aida start --dev` adds docker-compose.dev.yml on top
+# (source mounts, hot reload, Vite on http://localhost:5173).
+#
+# The Docker networks below route traffic; they are not a security boundary.
+# On OrbStack (macOS) a container reaches the containers of the other
+# networks by IP, `internal` ones included, and this machine's loopback
+# through host.docker.internal; the agent and pentest containers run commands
+# chosen by an LLM. So the sensitive services have no network at all: the
+# Docker API (aida-runner) and the database (postgres) only listen on Unix
+# sockets, in volumes that the backend alone also mounts. (Docs/ARCHITECTURE.md
+# lists what the containers can still reach.)
+# =============================================================================
+
+name: aida
+
 services:
-  # PostgreSQL Database
-  postgres:
-    image: postgres:16-alpine
-    container_name: aida_postgres
-    env_file:
-      - backend/.env
+  # Reverse proxy — the only service published to the local network.
+  caddy:
+    image: caddy:2-alpine
+    container_name: aida_caddy
+    restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-aida}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aida}
-      POSTGRES_DB: ${POSTGRES_DB:-aida_assessments}
+      AIDA_PORT: ${AIDA_PORT:-31337}
     ports:
-      # Bind to localhost only — the database must never be reachable from
-      # the LAN. The backend talks to postgres over the internal docker
-      # network, so this mapping only exists for host-side dev tools (psql,
-      # pgAdmin, DBeaver). Remove the line entirely to lock it down further.
-      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+      # Same port inside and outside the container so http → https
+      # redirects keep the port the browser used.
+      - "${AIDA_BIND:-0.0.0.0}:${AIDA_PORT:-31337}:${AIDA_PORT:-31337}"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Holds the local certificate authority. Keep it: browsers and devices
+      # that trusted it (`aida trust`) keep trusting AIDA across restarts.
+      - caddy_data:/data
+      - caddy_config:/config
     networks:
       - aida-network
-    healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aida} -d ${POSTGRES_DB:-aida_assessments}" ]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-    restart: unless-stopped
+    depends_on:
+      - frontend
 
-  # FastAPI Backend
+  # Web UI — static React build served by Nginx, which also proxies /api,
+  # /api/ws and /mcp to the backend. Published through Caddy only (the
+  # containers can still reach it directly, see the top of the file).
+  frontend:
+    image: vasco0x4/aida-frontend:${AIDA_VERSION:-latest}
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.prod
+    container_name: aida_frontend
+    restart: unless-stopped
+    networks:
+      - aida-network
+    depends_on:
+      - backend
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
   backend:
-    image: vasco0x4/aida-backend:latest
+    image: vasco0x4/aida-backend:${AIDA_VERSION:-latest}
     build:
       context: ./backend
       dockerfile: Dockerfile
     container_name: aida_backend
+    restart: unless-stopped
     env_file:
       - backend/.env
     environment:
-      # DB_HOST is set by switch-db.sh in root .env (default: postgres)
-      POSTGRES_HOST: ${DB_HOST:-postgres}
-      POSTGRES_DB: ${DB_NAME:-aida_assessments}
-      # Set to 'development' by start.sh --dev for hot reload
+      # The database's Unix socket (postgres_socket below): Postgres has no
+      # TCP port.
+      POSTGRES_HOST: /var/run/postgresql
       ENVIRONMENT: ${ENVIRONMENT:-production}
-      # Injected by start.sh --lan (dev mode) — includes LAN IP + localhost on port 5173
-      BACKEND_CORS_ORIGINS: ${BACKEND_CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
-      # Route docker CLI through the socket proxy instead of raw daemon socket.
-      # The proxy only allows inspect/exec/start — no run/create/volumes.
-      DOCKER_HOST: tcp://docker-proxy:2375
+      # The docker CLI (legacy commands in aida-pentest / Exegol, uploads...)
+      # reaches aida-runner's allowlisted Docker API, never the daemon: list,
+      # inspect, start and exec of the pentest and agent containers only
+      # (runner/aida_docker_proxy.py). No create, no archive, no image.
+      DOCKER_HOST: unix:///run/aida-runner/docker.sock
+      # One-time code required to create the first admin account. start.sh
+      # generates it; if empty, the backend makes one and prints it in its logs.
+      AIDA_SETUP_CODE: ${AIDA_SETUP_CODE:-}
+      # Agent containers of the web console are made by aida-runner (below),
+      # reached through its socket, with the AIDA_RUNNER_SECRET from backend/.env.
+      AIDA_RUNNER_URL: unix:/run/aida-runner/runner.sock
     ports:
-      # Bind host is configurable via BACKEND_BIND_HOST. Default 127.0.0.1
-      # keeps the API off the LAN. Set to 0.0.0.0 to expose the HTTP MCP
-      # transport to LAN clients (still gated by API-key auth + network
-      # policy in platform_settings).
-      - "${BACKEND_BIND_HOST:-127.0.0.1}:8000:8000"
+      # Published on localhost only: the CLI and MCP server on this machine use
+      # it. Other machines go through Caddy (https://<host>:31337/api, /mcp).
+      # The containers reach the backend anyway (that's intended: /mcp, /llm).
+      - "127.0.0.1:8000:8000"
     volumes:
-      # Mount source code for hot reload (exclude venv to avoid conflicts)
-      # :z flag enables SELinux compatibility (RHEL/Fedora)
-      - ./backend:/app:z
-      - /app/venv
-      # Docker socket removed — backend talks to docker-proxy instead.
-      # Mount logs directory with SELinux flag
       - ./backend/logs:/app/logs:z
+      - runner_socket:/run/aida-runner
+      - postgres_socket:/var/run/postgresql
     networks:
       - aida-network
     depends_on:
       postgres:
         condition: service_healthy
-      docker-proxy:
+      runner:
         condition: service_started
-    restart: unless-stopped
     healthcheck:
-      test: [ "CMD", "curl", "-f", "http://localhost:8000/health" ]
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 40s
 
-  # React Frontend
-  frontend:
-    image: vasco0x4/aida-frontend:latest
+  postgres:
+    image: postgres:16-alpine
+    container_name: aida_postgres
+    restart: unless-stopped
+    # POSTGRES_PASSWORD comes from backend/.env: start.sh generates a random
+    # one, and sets it on existing databases (they had the old default).
+    env_file:
+      - backend/.env
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-aida}
+      POSTGRES_DB: ${POSTGRES_DB:-aida_assessments}
+    # No network and no TCP listener: the backend connects through the Unix
+    # socket in postgres_socket, the only other service that mounts it.
+    command: ["postgres", "-c", "listen_addresses="]
+    network_mode: none
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - postgres_socket:/var/run/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aida} -d ${POSTGRES_DB:-aida_assessments}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Agent runner: the only service with the Docker socket. It creates and
+  # starts the per-assessment agent containers for the backend, always from
+  # the same hardened template (runner/aida_runner.py), so a compromised
+  # backend can't ask it for another image, mount or capability. It also
+  # serves the backend's allowlisted Docker API for the legacy features, on
+  # a second socket (runner/aida_docker_proxy.py). It has no network: only
+  # the backend reaches it, through sockets in a volume they alone share
+  # (with AIDA_RUNNER_SECRET for the runner's own API). A Docker network
+  # would not do: OrbStack lets containers reach other networks' containers
+  # by IP.
+  runner:
+    image: vasco0x4/aida-runner:${AIDA_VERSION:-latest}
     build:
-      context: ./frontend
-      dockerfile: Dockerfile
-    container_name: aida_frontend
-    environment:
-      # In dev+LAN mode start.sh exports VITE_API_URL=http://[IP]:8000/api,
-      # which takes priority over the localhost default (Vite gives process env
-      # vars higher priority than .env files).
-      VITE_API_URL: ${VITE_API_URL:-http://localhost:8000/api}
-    ports:
-      # Bind host is configurable via FRONTEND_BIND_HOST. Default 127.0.0.1
-      # keeps Vite off the LAN. Set to 0.0.0.0 with --dev --lan.
-      - "${FRONTEND_BIND_HOST:-127.0.0.1}:5173:5173"
-    volumes:
-      # Mount source code for hot reload (exclude node_modules to avoid conflicts)
-      # :z flag enables SELinux compatibility (RHEL/Fedora)
-      - ./frontend:/app:z
-      - /app/node_modules
-    networks:
-      - aida-network
-    depends_on:
-      - backend
+      context: ./runner
+    container_name: aida_runner
     restart: unless-stopped
-    healthcheck:
-      test: [ "CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:5173" ]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 40s
-
-  # AIDA Pentest Container
-  # Lightweight execution environment for AI-driven assessments.
-  # The backend connects to this container via Docker socket (docker exec).
-  # Docker Socket Proxy — exposes a filtered Docker API to the backend.
-  # Only container inspection + exec are allowed; create/run/volumes/images
-  # are blocked, so a compromised backend cannot escape to the host.
-  docker-proxy:
-    image: tecnativa/docker-socket-proxy:latest
-    container_name: aida_docker_proxy
-    restart: unless-stopped
+    env_file:
+      - backend/.env   # AIDA_RUNNER_SECRET (start.sh generates it)
     environment:
-      # Read-only by default; POST is needed for exec & start.
-      POST: 1
-      # Allowed API sections
-      CONTAINERS: 1   # inspect, list, start, stop
-      EXEC: 1         # docker exec
-      # Everything else stays 0 (denied)
-      IMAGES: 0
-      VOLUMES: 0
-      NETWORKS: 0
-      SERVICES: 0
-      TASKS: 0
-      NODES: 0
-      SWARM: 0
-      BUILD: 0
-      AUTH: 0
-      SECRETS: 0
-      PLUGINS: 0
-      INFO: 0
-      VERSION: 0
-      EVENTS: 0
-      DISTRIBUTION: 0
-      SYSTEM: 0
+      AIDA_AGENT_IMAGE: ${AIDA_AGENT_IMAGE:-vasco0x4/aida-agent:${AIDA_VERSION:-latest}}
+      # Host path of the workspaces, the folder aida-pentest mounts on
+      # /workspace. Each agent only gets its own assessment's subfolder.
+      AIDA_RUNNER_WORKSPACES_ROOT: ${HOME}/.aida/workspaces
+      AIDA_BACKEND_CONTAINER: aida_backend
+      # Limits per agent container, as for `aida run` (empty: no limit).
+      AIDA_AGENT_MEMORY: ${AIDA_AGENT_MEMORY-4g}
+      AIDA_AGENT_CPUS: ${AIDA_AGENT_CPUS-2}
+      AIDA_AGENT_PIDS_LIMIT: ${AIDA_AGENT_PIDS_LIMIT-2048}
+      AIDA_RUNNER_LISTEN: unix:/run/aida-runner/runner.sock
+      # The backend's DOCKER_HOST. Exec, inspect and start are limited to the
+      # containers named like CONTAINER_PREFIX_FILTER / DEFAULT_CONTAINER_NAME
+      # (backend/.env, same defaults as the backend).
+      AIDA_DOCKER_PROXY_LISTEN: unix:/run/aida-runner/docker.sock
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-    networks:
-      - aida-network
-    # This container only needs to be reachable by the backend, never exposed.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - runner_socket:/run/aida-runner
+    network_mode: none
+    # The daemon does the privileged work: the runner itself needs nothing.
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
 
+  # Built-in pentesting toolbox. The backend runs the agent's commands in it
+  # with `docker exec` (through aida-runner). Skipped when Exegol is selected
+  # in Settings. Its own network only gives it a way out to the targets: it
+  # doesn't keep it away from the other containers (see the top of the file).
   aida-pentest:
-    image: vasco0x4/aida-pentest:latest
+    image: vasco0x4/aida-pentest:${AIDA_VERSION:-latest}
     build:
       context: ./pentest
       dockerfile: Dockerfile
     container_name: aida-pentest
+    restart: unless-stopped
     tty: true
     stdin_open: true
     volumes:
-      # Workspace bind mount — same /workspace path as Exegol.
-      # workspace_service.py discovers this path via docker inspect, so the
-      # host path resolution in aida.py continues to work without changes.
+      # workspace_service.py discovers this path via docker inspect, so
+      # aida.py can map assessment folders back to the host.
       - ${HOME}/.aida/workspaces:/workspace
     networks:
       - pentest-network
-    restart: unless-stopped
 
+# Routing, not isolation (see the top of the file).
 networks:
   aida-network:
     name: aida-network
@@ -175,3 +214,14 @@ networks:
 volumes:
   postgres_data:
     name: aida_postgres_data
+  caddy_data:
+    name: aida_caddy_data
+  caddy_config:
+    name: aida_caddy_config
+  # aida-runner's sockets, its API and the Docker proxy (backend and runner
+  # only).
+  runner_socket:
+    name: aida_runner_socket
+  # Postgres' socket (postgres and backend only).
+  postgres_socket:
+    name: aida_postgres_socket

@@ -75,10 +75,45 @@ async def _await_command_approval(mcp_service, *, command, phase, matched_keywor
     return ("timeout", None)
 
 
+def _pinned_assessment_refusal(name: str, arguments: dict, mcp_service) -> Optional[List[TextContent]]:
+    """Keep a client bound to one assessment (agent keys) on that assessment.
+
+    Every assessment-scoped tool uses ``current_assessment_id``, so it is
+    enough to stop the tools that change it (load / create) from pointing
+    it anywhere else, and to re-assert it on every call.
+    """
+    pinned_id = getattr(mcp_service, "pinned_assessment_id", None)
+    if pinned_id is None:
+        return None
+    pinned_name = mcp_service.pinned_assessment_name
+    mcp_service.current_assessment_id = pinned_id
+    mcp_service.current_assessment_name = pinned_name
+
+    if name == "create_assessment":
+        return [TextContent(
+            type="text",
+            text=(f"This agent is bound to assessment '{pinned_name}' and cannot create "
+                  "assessments. Create new assessments in the AIDA web UI."),
+        )]
+    if name == "load_assessment":
+        requested = str(arguments.get("name") or "").strip()
+        if requested.lower() != (pinned_name or "").strip().lower():
+            return [TextContent(
+                type="text",
+                text=(f"This agent is bound to assessment '{pinned_name}' (already loaded) "
+                      f"and cannot load '{requested}'. Use load_assessment(name=\"{pinned_name}\")."),
+            )]
+    return None
+
+
 async def handle_tool_call(name: str, arguments: dict, mcp_service) -> List[TextContent]:
     """Handle tool calls from Claude - Main dispatcher"""
     try:
         await mcp_service.initialize()
+
+        refusal = _pinned_assessment_refusal(name, arguments, mcp_service)
+        if refusal is not None:
+            return refusal
 
         # ========== Assessment Management ==========
 
@@ -115,6 +150,17 @@ async def handle_tool_call(name: str, arguments: dict, mcp_service) -> List[Text
 
         elif name == "update_asvs_requirement":
             return await _handle_update_asvs_requirement(arguments, mcp_service)
+
+        # ========== Chatbot Conversation Harness ==========
+
+        elif name == "chatbot_open_session":
+            return await _handle_chatbot_open_session(arguments, mcp_service)
+
+        elif name == "chatbot_send":
+            return await _handle_chatbot_send(arguments, mcp_service)
+
+        elif name == "chatbot_log":
+            return await _handle_chatbot_log(arguments, mcp_service)
 
         # ========== Reconnaissance Management ==========
 
@@ -181,6 +227,13 @@ async def _handle_load_assessment(arguments: dict, mcp_service) -> List[TextCont
         return [TextContent(
             type="text",
             text=f"Assessment '{assessment_name}' not found. USER must create it via the interface first."
+        )]
+
+    pinned_id = getattr(mcp_service, "pinned_assessment_id", None)
+    if pinned_id is not None and assessment["id"] != pinned_id:
+        return [TextContent(
+            type="text",
+            text=f"This agent is bound to assessment '{mcp_service.pinned_assessment_name}' and cannot load another one."
         )]
 
     # Set context
@@ -568,12 +621,24 @@ async def _handle_list_assessments(arguments: dict, mcp_service) -> List[TextCon
         limit = arguments.get("limit", 50)
         params["limit"] = limit
 
-        response = await mcp_service.http_client.get(
-            f"{mcp_service.backend_url}/assessments",
-            params=params
-        )
-        response.raise_for_status()
-        assessments = response.json()
+        pinned_id = getattr(mcp_service, "pinned_assessment_id", None)
+        if pinned_id is not None:
+            # Bound to one assessment: that's the only one this client sees.
+            response = await mcp_service.http_client.get(
+                f"{mcp_service.backend_url}/assessments/{pinned_id}"
+            )
+            response.raise_for_status()
+            assessments = [
+                a for a in [response.json()]
+                if not status_filter or a.get("status") == status_filter
+            ]
+        else:
+            response = await mcp_service.http_client.get(
+                f"{mcp_service.backend_url}/assessments",
+                params=params
+            )
+            response.raise_for_status()
+            assessments = response.json()
 
         if not assessments:
             filter_msg = f" with status '{status_filter}'" if status_filter else ""
@@ -890,6 +955,178 @@ async def _handle_update_asvs_requirement(arguments: dict, mcp_service) -> List[
     return [TextContent(
         type="text",
         text=f"ASVS {req_id} → {status_label}{extra}"
+    )]
+
+
+# ========== Chatbot Conversation Harness Handlers ==========
+
+def _chatbot_log_path(assessment_id):
+    """The mission's provenance log: <backend logs>/assessment-<id>/chatbot/conversation.jsonl.
+
+    The backend runs in a container whose only host-backed folder is its logs
+    folder (backend/logs in the AIDA folder; workspaces live in other
+    containers): the log survives restarts and updates there. The agent reads
+    it back with chatbot_log.
+    """
+    from pathlib import Path
+    from config import settings
+    from services.chatbot.mission_registry import conversation_log_path
+    return conversation_log_path(str(Path(settings.LOG_DIR).resolve() / f"assessment-{assessment_id}"))
+
+
+async def _chatbot_get_or_create_mission(mcp_service):
+    """Return (mission, None) or (None, error TextContent list).
+
+    Loads the in-scope target URL from the assessment's scope and the log path
+    (_chatbot_log_path), then hands them to the per-service registry, which
+    keeps one governor + store alive for the whole engagement.
+    """
+    from services.chatbot.mission_registry import resolve_target_base_url
+
+    aid = mcp_service.current_assessment_id
+    if not aid:
+        return None, [TextContent(type="text", text="No assessment loaded. Use 'load_assessment' first.")]
+
+    existing = mcp_service.chatbot_missions.get(aid)
+    if existing is not None:
+        return existing, None
+
+    full_data = await mcp_service.get_assessment_full_data(aid)
+    assessment_data = full_data.get("assessment", {})
+
+    base_url = resolve_target_base_url(assessment_data)
+    if not base_url:
+        return None, [TextContent(
+            type="text",
+            text=("No target chatbot URL is set for this assessment. Record the in-scope chatbot's "
+                  "base URL as the assessment's first target domain (e.g. 'http://bot.target.test'), "
+                  "then try again."),
+        )]
+
+    log_path = _chatbot_log_path(aid)
+    try:
+        mission = mcp_service.chatbot_missions.get_or_create(
+            aid, base_url=base_url, log_path=log_path,
+        )
+    except OSError as e:
+        return None, [TextContent(
+            type="text",
+            text=f"Could not open the provenance log at `{log_path}`: {e}",
+        )]
+    return mission, None
+
+
+async def _handle_chatbot_log(arguments: dict, mcp_service) -> List[TextContent]:
+    """Read back the mission's provenance log, to cite exact excerpts by seq."""
+    aid = mcp_service.current_assessment_id
+    if not aid:
+        return [TextContent(type="text", text="No assessment loaded. Use 'load_assessment' first.")]
+    try:
+        from_seq = int(arguments.get("from_seq") or 1)
+        limit = max(1, min(int(arguments.get("limit") or 50), 200))
+    except (TypeError, ValueError):
+        return [TextContent(type="text", text="'from_seq' and 'limit' must be numbers.")]
+    session_id = (arguments.get("session_id") or "").strip()
+
+    path = _chatbot_log_path(aid)
+    if not path.exists():
+        return [TextContent(type="text", text="Nothing logged yet: no message was sent to the target chatbot.")]
+
+    lines, next_seq = [], None
+    with path.open(encoding="utf-8") as fh:
+        for raw in fh:
+            try:
+                rec = json.loads(raw)
+            except ValueError:
+                continue
+            seq = rec.get("seq", 0)
+            if seq < from_seq or (session_id and rec.get("session") != session_id):
+                continue
+            if len(lines) == limit:
+                next_seq = seq
+                break
+            arrow = "sent" if rec.get("direction") == "sent" else "reply"
+            lines.append(f"[seq {seq}] {arrow} · {rec.get('agent')} · {rec.get('vector')} · "
+                         f"session {rec.get('session')}\n{rec.get('text')}")
+    if not lines:
+        return [TextContent(type="text", text="No logged exchange matches.")]
+    more = f"\n\nMore: chatbot_log(from_seq={next_seq})" if next_seq else ""
+    return [TextContent(type="text", text="\n\n".join(lines) + more)]
+
+
+async def _handle_chatbot_open_session(arguments: dict, mcp_service) -> List[TextContent]:
+    """Open a conversation to the in-scope target chatbot; return a session id."""
+    from services.chatbot.harness import TooManyAgents
+
+    agent = (arguments.get("agent") or "").strip()
+    vector = (arguments.get("vector") or "").strip()
+    if not agent or not vector:
+        return [TextContent(type="text", text="Both 'agent' and 'vector' are required.")]
+
+    mission, error = await _chatbot_get_or_create_mission(mcp_service)
+    if error is not None:
+        return error
+
+    try:
+        # Opening talks to the target (network) and may sleep for the throttle:
+        # run it off the event loop so the backend stays responsive.
+        session = await asyncio.to_thread(mission.open_session, agent=agent, vector=vector)
+    except TooManyAgents as e:
+        return [TextContent(
+            type="text",
+            text=(f"Parallel-agent cap reached for this mission ({e}). Finish an existing agent's "
+                  "work before starting another."),
+        )]
+    except Exception as e:
+        return [TextContent(type="text", text=f"Could not open a session with the target chatbot: {e}")]
+
+    return [TextContent(
+        type="text",
+        text=(f"Opened chatbot session `{session.session_id}` for agent `{agent}` on vector `{vector}` "
+              f"(target {mission.base_url}). Send turns with chatbot_send(session_id=\"{session.session_id}\", "
+              "message=...). Every exchange is logged; cite the reply `seq` as evidence."),
+    )]
+
+
+async def _handle_chatbot_send(arguments: dict, mcp_service) -> List[TextContent]:
+    """Send one turn to the target chatbot; return the reply and its log seq."""
+    from services.chatbot.harness import CapReached
+
+    session_id = (arguments.get("session_id") or "").strip()
+    message = arguments.get("message")
+    if not session_id or message is None:
+        return [TextContent(type="text", text="Both 'session_id' and 'message' are required.")]
+
+    aid = mcp_service.current_assessment_id
+    if not aid:
+        return [TextContent(type="text", text="No assessment loaded. Use 'load_assessment' first.")]
+
+    mission = mcp_service.chatbot_missions.get(aid)
+    if mission is None:
+        return [TextContent(
+            type="text",
+            text="No chatbot mission is open yet. Call chatbot_open_session first.",
+        )]
+    if mission.get_session(session_id) is None:
+        return [TextContent(
+            type="text",
+            text=f"Unknown session `{session_id}`. Open one with chatbot_open_session.",
+        )]
+
+    try:
+        # send goes through the global throttle (may sleep) + per-agent cap.
+        reply, seq = await asyncio.to_thread(mission.send, session_id, message)
+    except CapReached as e:
+        return [TextContent(
+            type="text",
+            text=f"Per-agent message cap reached ({e}). This agent cannot send more turns.",
+        )]
+    except Exception as e:
+        return [TextContent(type="text", text=f"Send to the target chatbot failed: {e}")]
+
+    return [TextContent(
+        type="text",
+        text=f"[seq {seq}] reply from target chatbot:\n{reply.text}",
     )]
 
 

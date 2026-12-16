@@ -2,11 +2,8 @@
 Container execution backend — runs commands inside the aida-pentest
 (or any configured) Docker container via `docker exec`.
 
-This is the historical AIDA execution path. All the logic here was lifted
-verbatim from the original `ContainerService` helpers; the only change is
-that it now lives behind the `ExecutionBackend` interface so the service
-layer can swap to `HostAgentExecutionBackend` when deployment mode is
-"localhost".
+All the logic here was lifted verbatim from the original `ContainerService`
+helpers; it lives behind the `ExecutionBackend` interface.
 """
 import asyncio
 import shlex
@@ -121,7 +118,7 @@ class ContainerExecutionBackend(ExecutionBackend):
             return self._health_cache
 
         inspect = await self._run_process(
-            ["docker", "inspect", self.container_name, "--format", "{{.State.Status}}"],
+            ["docker", "container", "inspect", self.container_name, "--format", "{{.State.Status}}"],
             timeout=15.0,
         )
         if not inspect["success"]:
@@ -180,15 +177,17 @@ class ContainerExecutionBackend(ExecutionBackend):
             }
 
         # unset -f cd → RVM hooks redefine `cd` with noisy chpwd side effects.
-        # source /root/.bashrc → picks up PATH for pre-installed tools.
+        # source ~/.bashrc → picks up PATH for pre-installed tools. ~ rather
+        # than /root: agent containers run as a non-root user, for whom
+        # sourcing /root/.bashrc fails and used to skip the command entirely.
         if cwd:
             wrapped = (
-                f"unset -f cd 2>/dev/null; source /root/.bashrc 2>/dev/null"
-                f" && cd {shlex.quote(cwd)} 2>/dev/null && {command}"
+                f"unset -f cd 2>/dev/null; source ~/.bashrc 2>/dev/null;"
+                f" cd {shlex.quote(cwd)} 2>/dev/null && {command}"
             )
         else:
             wrapped = (
-                f"unset -f cd 2>/dev/null; source /root/.bashrc 2>/dev/null && {command}"
+                f"unset -f cd 2>/dev/null; source ~/.bashrc 2>/dev/null; {command}"
             )
 
         argv = ["docker", "exec"]

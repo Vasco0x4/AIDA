@@ -13,11 +13,19 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from auth import get_current_user, require_admin, verify_mcp_api_key
 from config import settings
-from database import init_db
+from database import SessionLocal, init_db
 from api import assessments, cards, recon, sections, containers, folders, global_commands, search, system, credentials, websocket, workspace, pending_commands, context_documents, source_code, auth, reports, timeline, notifications, templates, users, api_keys, asvs_requirements
+from api import llm as llm_settings
+from api import agentd as agentd_api
+from api import agent_session
+from api import agent_container
 from api import commands
 from api.commands import global_router as commands_global_router
+from api.auth import announce_setup_code
 from mcp_http_app import handle_mcp_request, mcp_lifespan
+from llm_gateway import LLMGatewayRouter
+from services.llm.http import close_upstream_client
+from models.api_key import ApiKey
 from utils.logger import setup_logging, get_logger
 from middleware.logging_middleware import LoggingMiddleware
 from middleware.rate_limit import limiter, rate_limit_exceeded_handler
@@ -41,6 +49,11 @@ logger = get_logger(__name__)
 async def lifespan(app: FastAPI):
     """Application lifecycle: run migrations, start MCP session manager, yield."""
     init_db()
+    try:
+        with SessionLocal() as db:
+            announce_setup_code(db)
+    except Exception as exc:  # never block startup on this
+        logger.warning("Could not check whether setup is needed", error=str(exc))
     logger.info(
         "Application started",
         project=settings.PROJECT_NAME,
@@ -57,11 +70,12 @@ async def lifespan(app: FastAPI):
     # unconditionally is cheap and keeps the wiring simple.
     async with mcp_lifespan():
         yield
+    await close_upstream_client()
 
 
 # Disable the interactive API docs (Swagger UI, ReDoc and the OpenAPI schema)
 # outside of development so the full API surface is not exposed publicly when
-# the backend is reachable through the reverse proxy (e.g. ``--domain`` mode).
+# the backend is reachable through the reverse proxy (Caddy on port 31337).
 # DEBUG=true can force them back on for troubleshooting a production build.
 _docs_enabled = settings.ENVIRONMENT != "production" or settings.DEBUG
 
@@ -95,6 +109,11 @@ app.add_middleware(
     max_age=3600,  # Cache preflight requests for 1 hour
 )
 
+# LLM gateway (/llm/*) for agent containers. Added last, so it runs first:
+# its long-lived streams bypass the request logger, CORS and the rate limiter
+# above. Container tokens are checked inside; see llm_gateway.py.
+app.add_middleware(LLMGatewayRouter)
+
 # Routers requiring an authenticated user. Applied at include time so any new
 # router added here is protected by default — impossible to forget.
 protected = [Depends(get_current_user)]
@@ -102,6 +121,8 @@ protected = [Depends(get_current_user)]
 # Public routers (auth itself, websocket — token validated inside the handler).
 app.include_router(auth.router, prefix=settings.API_V1_PREFIX)
 app.include_router(websocket.router, prefix=settings.API_V1_PREFIX)
+# Agent containers (aida-hook's command log): agent key and private address checked inside.
+app.include_router(agentd_api.router, prefix=settings.API_V1_PREFIX)
 
 # Protected routers
 app.include_router(assessments.router, prefix=settings.API_V1_PREFIX, dependencies=protected)
@@ -129,10 +150,29 @@ app.include_router(timeline.router, prefix=settings.API_V1_PREFIX, dependencies=
 app.include_router(notifications.router, prefix=settings.API_V1_PREFIX, dependencies=protected)
 app.include_router(templates.router, prefix=settings.API_V1_PREFIX, dependencies=protected)
 app.include_router(api_keys.router, prefix=settings.API_V1_PREFIX, dependencies=protected)
+app.include_router(agent_session.prompt_router, prefix=settings.API_V1_PREFIX, dependencies=protected)
 
-# Admin-only router
+# Admin-only routers
 app.include_router(
     users.router,
+    prefix=settings.API_V1_PREFIX,
+    dependencies=[Depends(require_admin)],
+)
+# Settings › AI: provider keys (write-only), models, gateway tokens, usage.
+app.include_router(
+    llm_settings.router,
+    prefix=settings.API_V1_PREFIX,
+    dependencies=[Depends(require_admin)],
+)
+# Agent sessions: `aida run` opens them in the terminal (gateway tokens).
+app.include_router(
+    agent_session.router,
+    prefix=settings.API_V1_PREFIX,
+    dependencies=[Depends(require_admin)],
+)
+# Agent containers, made by aida-runner.
+app.include_router(
+    agent_container.router,
     prefix=settings.API_V1_PREFIX,
     dependencies=[Depends(require_admin)],
 )
@@ -143,17 +183,18 @@ app.include_router(
 #   - feature flag (platform_settings.mcp_http_enabled)
 #   - network policy (localhost / lan / any)
 #   - bearer API key validation
+# Each API key gets its own MCP client context (loaded assessment, backend
+# token); agent keys are bound to their assessment. See mcp_http_app.py.
 # Streamable-HTTP uses POST for client→server messages, GET for the SSE
 # stream clients open to receive server-initiated events, and DELETE to
 # terminate the session.
 @app.api_route(
     "/mcp",
     methods=["GET", "POST", "DELETE"],
-    dependencies=[Depends(verify_mcp_api_key)],
     include_in_schema=False,
 )
-async def mcp_endpoint(request: Request):
-    return await handle_mcp_request(request)
+async def mcp_endpoint(request: Request, api_key: ApiKey = Depends(verify_mcp_api_key)):
+    return await handle_mcp_request(request, api_key)
 
 
 @app.get("/")

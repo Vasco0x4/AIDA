@@ -18,6 +18,8 @@ backend.log
 frontend.log
 backend/logs/*.log
 backend/logs/*.log.*
+# Chatbot conversation logs (client data): never committed
+backend/logs/assessment-*/
 !backend/logs/.gitkeep
 
 # Environment
@@ -61,8 +63,15 @@ stop-legacy.sh
 /.aida/session
 /.aida/api-key
 /.aida/deployment-mode
+/.aida/agents/
+/.aida/test-admin
+/.aida/setup-code
+/.aida/last-pull
+/.aida/port
+/.aida/bind
+/.aida/aida-local-ca.crt
 
-# CLI venv (top-level) — created by start.sh for MCP/host-agent
+# CLI venv (top-level), for the MCP server and the aida CLI
 /.venv/
 
 # Docker
@@ -75,5 +84,5 @@ switch-db.sh
 # Claude Code internal files
 .claude/
 
-# TLS — Caddyfile generated dynamically by start.sh in --lan / --domain mode
+# Left behind by the old --lan / --domain modes (start.sh removes it)
 /.aida/Caddyfile

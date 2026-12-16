@@ -103,7 +103,7 @@ const PhaseSection = ({ phaseNumber, assessmentId, section, onUpdate }) => {
           {/* Empty state compact */}
           {!hasContent && (
             <div className="py-4 text-center text-xs text-gray-500 dark:text-neutral-400">
-              No content in this phase yet. Claude will add notes as the assessment progresses.
+              No content in this phase yet.
             </div>
           )}
         </div>

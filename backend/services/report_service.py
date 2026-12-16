@@ -14,6 +14,7 @@ from typing import Optional
 import markdown as md_lib
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from weasyprint import HTML
+from weasyprint.urls import URLFetcher
 from sqlalchemy.orm import Session
 
 from config import settings
@@ -232,6 +233,29 @@ def _format_recon_details(value) -> str:
 _jinja_env.filters["recon_details"] = _format_recon_details
 
 
+class InlineImagesOnly(URLFetcher):
+    """WeasyPrint's URL fetcher for the report: inline images only.
+
+    The report renders text the AI and the users wrote (finding fields,
+    methodology.md) as Markdown, which keeps raw HTML. With WeasyPrint's
+    default fetcher, that HTML could make the backend read its own files
+    (file:///proc/self/environ holds backend/.env) or any URL from its
+    network position, and embed the result in the PDF handed to the client
+    (<link rel="attachment">, <img>, CSS url() and @import, SVG references).
+    The report's only resource is the logo, inlined as data:image/png, so
+    everything but a data:image/... URL is refused: WeasyPrint logs it and
+    renders the rest.
+    """
+
+    def __init__(self):
+        super().__init__(allowed_protocols={"data"})
+
+    def fetch(self, url, headers=None):
+        if not url[:11].lower().startswith("data:image/"):
+            raise ValueError("only inline images (data:image/...) are allowed in reports")
+        return super().fetch(url, headers)
+
+
 def _load_logo_b64() -> str:
     """Load AIDA logo as base64 data URI."""
     logo_candidates = [
@@ -445,7 +469,7 @@ async def generate_pdf_report(
 
     # --- Generate PDF ---
     pdf_buffer = io.BytesIO()
-    HTML(string=html_content).write_pdf(pdf_buffer)
+    HTML(string=html_content, url_fetcher=InlineImagesOnly()).write_pdf(pdf_buffer)
     pdf_buffer.seek(0)
 
     logger.info(
