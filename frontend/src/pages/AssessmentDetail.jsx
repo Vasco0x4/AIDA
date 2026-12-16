@@ -39,6 +39,12 @@ const sortByScore = (a, b) => {
   return new Date(b.created_at) - new Date(a.created_at);
 };
 
+// Recon section titles: "technology" -> "Technologies", "endpoint" -> "Endpoints".
+const pluralTitle = (word) => {
+  const plural = /[^aeiou]y$/.test(word) ? `${word.slice(0, -1)}ies` : word.endsWith('s') ? word : `${word}s`;
+  return plural.charAt(0).toUpperCase() + plural.slice(1);
+};
+
 const AssessmentDetail = () => {
   const { id } = useParams();
   const [assessment, setAssessment] = useState(null);
@@ -672,7 +678,7 @@ const AssessmentDetail = () => {
               {pair.map(category => (
                 <ReconTable
                   key={category}
-                  title={category.charAt(0).toUpperCase() + category.slice(1) + 's'}
+                  title={pluralTitle(category)}
                   data={reconData.filter(item => item.data_type === category)}
                   assessmentId={id}
                   onUpdate={loadAssessment}
