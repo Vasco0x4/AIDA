@@ -122,10 +122,9 @@ class ChatbotMission:
 class ChatbotMissionRegistry:
     """One :class:`ChatbotMission` per assessment id, created lazily and kept.
 
-    Lives on the MCP service, so over stdio (one process per client) and over
-    HTTP (one service per API key, pinned to one assessment) the same mission —
-    and therefore the same throttle and per-agent counters — is reused across
-    every tool call of the engagement.
+    Lives on the MCP service (one per API key, pinned to one assessment), so
+    the same mission — and therefore the same throttle and per-agent counters —
+    is reused across every tool call of the engagement.
 
     ``transport_factory`` is injectable so tests can supply a fake transport
     instead of :class:`HttpTransport`; in production it defaults to an HTTP

@@ -241,7 +241,7 @@ const GettingStarted = ({ assessments, onCreateAssessment }) => {
                 <OpenInTerminalButton assessmentName={latest.name} containerName={latest.container_name} align="left" />
               </div>
               <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
-                Using AIDA from another machine? Run <span className="font-mono">{launchCommand(latest.name, 'agent')}</span> where AIDA runs.
+                Using AIDA from another machine? Run <span className="font-mono">{launchCommand(latest.name)}</span> where AIDA runs.
               </p>
             </div>
           )}

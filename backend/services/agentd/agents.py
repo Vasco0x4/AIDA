@@ -3,13 +3,13 @@ The workers a session's lead agent may launch, one per mission.
 
 Their definitions are Markdown files in prompts/agents/: a front matter
 (name, description, model, max_turns, disallowed_tools) and the worker's
-prompt. ``definitions()`` turns them into the ``agents`` of session.start
-(aida-agentd hands them to the Claude Agent SDK) and of the terminal take
-(`aida run` passes them to Claude Code with --agents).
+prompt. ``definitions()`` turns them into the ``agents`` a session opens
+with: `aida run` writes them into the container and aida-claude passes them
+to Claude Code with --agents.
 
 How many workers may run at once is a setting (Settings > AI,
-llm_settings.max_workers): aida-agentd refuses a launch over it, and the
-lead's prompt says it (prompt.build_system_prompt).
+llm_settings.max_workers), given to the lead in its prompt
+(prompt.build_system_prompt).
 """
 from pathlib import Path
 from typing import Dict, Optional, Tuple
@@ -61,7 +61,7 @@ def _definition(path: Path) -> Optional[Tuple[str, dict]]:
 
 
 def definitions() -> Dict[str, dict]:
-    """The workers of prompts/agents/*.md, by name (aida-agentd checks them again)."""
+    """The workers of prompts/agents/*.md, by name."""
     agents: Dict[str, dict] = {}
     for path in sorted(AGENTS_DIR.glob("*.md")):
         try:
