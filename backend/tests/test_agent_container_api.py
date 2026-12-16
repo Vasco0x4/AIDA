@@ -1,7 +1,8 @@
 """
-Agent container routes (api/agent_container.py), against the real aida-runner
-API (runner/aida_runner.py served on a local port) on a fake Docker Engine:
-the backend's requests go through the runner's own validation.
+Agent container routes (api/agent_container.py), and the removal of the
+container when its assessment is deleted (api/assessments.py), against the
+real aida-runner API (runner/aida_runner.py served on a local port) on a fake
+Docker Engine: the backend's requests go through the runner's own validation.
 """
 import shutil
 import sys
@@ -14,11 +15,12 @@ import httpx
 import pytest
 from fastapi import Depends, FastAPI
 
-from api import agent_container
+from api import agent_container, assessments
 from auth import create_access_token, pwd_context, require_admin
 from models.api_key import ApiKey
+from models.assessment import Assessment
 from models.llm import LlmGatewayToken
-from services.agent_runner import RunnerClient, get_runner
+from services.agent_runner import RunnerClient, RunnerError, get_runner
 from services.llm.policy import hash_token
 
 RUNNER_DIR = Path(__file__).resolve().parents[2] / "runner"
@@ -78,6 +80,7 @@ def assessment(make, db):
 def _app(client) -> FastAPI:
     app = FastAPI()
     app.include_router(agent_container.router, prefix="/api", dependencies=[Depends(require_admin)])
+    app.include_router(assessments.router, prefix="/api", dependencies=[Depends(require_admin)])
     app.dependency_overrides[get_runner] = lambda: client
     return app
 
@@ -282,6 +285,62 @@ async def test_delete_remove_cleans_up_everything(stack, admin, assessment, db, 
     assert key_row(db, terminal_key).revoked_at is None
     assert f"aida-agent-net-{assessment.id}" not in stack.docker.networks
     assert f"aida-agent-claude-{assessment.id}" not in stack.docker.volumes
+
+
+# --- the assessment is deleted ----------------------------------------------------------------
+
+async def test_deleting_the_assessment_removes_its_agent_container(stack, admin, assessment, db, make):
+    other = make.assessment(name="Other assessment")
+    for row in (assessment, other):
+        assert (await api(stack, "POST", url(row), admin)).status_code == 200
+    token = make.gateway_token(assessment)
+    make.api_key(admin, scope="agent", assessment=assessment)   # `aida run`'s key
+    aid, other_id = assessment.id, other.id
+
+    resp = await api(stack, "DELETE", f"/api/assessments/{aid}", admin)
+    assert resp.status_code == 204, resp.text
+    docker = stack.docker
+    assert f"aida-agent-{aid}" not in docker.containers
+    assert f"aida-agent-net-{aid}" not in docker.networks
+    assert f"aida-agent-claude-{aid}" not in docker.volumes
+    assert "aida-agent-workspaces" in docker.volumes   # the workspace stays
+    # Its keys and gateway tokens went with it (ON DELETE CASCADE).
+    db.expire_all()
+    assert db.query(ApiKey).filter(ApiKey.assessment_id == aid).count() == 0
+    assert db.query(LlmGatewayToken).filter(LlmGatewayToken.token_hash == hash_token(token)
+                                            ).count() == 0
+    # Another assessment's container is left alone.
+    assert stack.container(other_id)["State"]["Running"]
+    assert f"aida-agent-net-{other_id}" in docker.networks
+
+
+async def test_deleting_an_assessment_without_agent_container(stack, admin, assessment, db):
+    aid = assessment.id
+    resp = await api(stack, "DELETE", f"/api/assessments/{aid}", admin)
+    assert resp.status_code == 204, resp.text
+    db.expire_all()
+    assert db.get(Assessment, aid) is None
+    assert stack.docker.created == []
+
+
+class FailingRunner:
+    """aida-runner down, or not configured."""
+
+    def __init__(self):
+        self.removed = []
+
+    def remove(self, assessment_id):
+        self.removed.append(assessment_id)
+        raise RunnerError(503, "unreachable", "aida-runner is unreachable (ConnectError)")
+
+
+async def test_the_assessment_is_deleted_even_if_the_runner_fails(admin, assessment, db):
+    runner, aid = FailingRunner(), assessment.id
+    resp = await api(runner, "DELETE", f"/api/assessments/{aid}", admin)
+    assert resp.status_code == 204, resp.text
+    assert runner.removed == [aid]
+    db.expire_all()
+    assert db.get(Assessment, aid) is None
 
 
 # --- failures and access ----------------------------------------------------------------------
