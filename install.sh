@@ -173,7 +173,8 @@ main() {
 
     # --- Start ----------------------------------------------------------------
     # stdin is this script when piped from curl: keep start.sh off it.
-    "$dir/start.sh" </dev/null
+    # AIDA_INSTALLER: the PATH hint is printed below, not by start.sh.
+    AIDA_INSTALLER=1 "$dir/start.sh" </dev/null
 
     if $path_hint; then
         local rc="$HOME/.profile"

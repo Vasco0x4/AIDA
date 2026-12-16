@@ -418,9 +418,9 @@ if command -v python3 >/dev/null 2>&1; then
     AIDA_PORT="$AIDA_PORT" nohup python3 "$AIDA_ROOT/tools/helper.py" >/dev/null 2>&1 &
 fi
 
-# The `aida` command, if it isn't in PATH yet (install.sh links it; not
-# when this script is run from a clone).
-if ! command -v aida >/dev/null 2>&1; then
+# The `aida` command, if it isn't in PATH yet (install.sh links it, and
+# prints its own PATH hint; not when this script is run from a clone).
+if [[ -z "${AIDA_INSTALLER:-}" ]] && ! command -v aida >/dev/null 2>&1; then
     for bin_dir in "$HOME/.local/bin" "$HOME/bin" /usr/local/bin /opt/homebrew/bin; do
         case ":$PATH:" in *":$bin_dir:"*) ;; *) continue ;; esac
         if [[ -d "$bin_dir" && -w "$bin_dir" ]]; then
