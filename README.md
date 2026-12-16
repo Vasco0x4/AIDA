@@ -39,7 +39,9 @@ and documents every finding with the commands used.
 ---
 
 <p align="center">
-  <img src="./assets/view4.png" alt="AIDA Dashboard" width="800">
+  <img src="./assets/assessment.png" alt="An assessment in AIDA: the out-of-scope alert, findings scored with CVSS 4.0, recon data and the Open in terminal button" width="800">
+  <br>
+  <sub>An assessment of an OWASP Juice Shop lab: findings, recon, credentials, and the agent one click away.</sub>
 </p>
 
 ---
@@ -110,6 +112,10 @@ The dashboard then shows a **Get started** guide, three steps:
 2. **Create your first assessment**: a template (web app, API, AI chatbot...), a name, the target you are allowed to test.
 3. **Launch the agent**: **Open in terminal** opens a terminal with Claude Code working on it.
 
+<p align="center">
+  <img src="./assets/get-started.png" alt="The Get started guide on the dashboard: connect your AI, create an assessment, launch the agent" width="800">
+</p>
+
 ### Launch the Agent
 
 Once your AI is connected (the guide, or **Settings › AI** for every option), open an assessment and click **Open in terminal**: Claude Code runs inside the assessment's own container (it only sees that assessment), in a terminal on the AIDA machine. Or from a terminal on the AIDA machine:
@@ -133,7 +139,7 @@ Scope: all subdomains, authentication flows, API endpoints
 Exclude: brute-force on /login
 ```
 
-The lead agent splits the work into missions and runs worker subagents in parallel.
+The lead agent splits the work into missions and runs worker subagents in parallel. The scope comes from the assessment (domains, IP ranges): if the agent points an attack tool at a host outside it, the agent is told at once and the assessment page shows **Add to scope** / **Dismiss**. Nothing is blocked.
 
 > Full setup → [INSTALLATION.md](Docs/INSTALLATION.md)
 
@@ -191,7 +197,10 @@ Each assessment's container is built on AIDA's `aida-pentest` image (~2 GB) with
 - **No password on the AIDA machine** — `aida run` signs in through the backend container (`AIDA_NO_LOCAL_AUTH=1` turns it off)
 - **Out-of-scope alert** — when the agent points an attack tool at a host outside the scope, it is told at once and you get **Add to scope** / **Dismiss**; nothing is blocked
 - **Web search for the agent** — Claude Code's WebSearch (Anthropic; other providers if they support it)
+- **Clean deletes** — deleting an assessment also removes its agent container, network and volume
+- **Security** — only `aida-runner` holds the Docker socket (the backend gets an allowlisted Docker API), PostgreSQL has no network and a random password, agent containers run without root on their own network with resource limits
 - **amd64 and arm64 images** — native on Apple Silicon and ARM Linux
+- **Removed** — the host CLI launcher (`aida --assessment … --cli codex|kimi|qwen`) and external MCP clients: use **Open in terminal** or `aida run`
 
 ### v1.1.0
 
@@ -204,7 +213,7 @@ Each assessment's container is built on AIDA's `aida-pentest` image (~2 GB) with
 - **`aida-pentest` container** — lightweight built-in environment, no Exegol required
 - **`python_exec` + `http_request`** — advanced execution tools
 - **Cross-assessment findings view** — aggregate and filter findings across all engagements
-- **Security hardening** — allowlisted Docker API (exec in the pentest containers, no container creation), path traversal prevention, database without a network port and with a random password
+- **Security hardening** — Docker socket proxy, path traversal prevention, PostgreSQL bound to localhost
 
 > !! Run locally or on your LAN. Do not expose the dashboard to the public. !!
 
@@ -245,7 +254,9 @@ Hacking on AIDA? `./start.sh --dev` runs it from source with hot reload — see 
 
 ## Credits
 
-- [Anthropic MCP](https://modelcontextprotocol.io/) — the tool-calling protocol powering agent actions
+- [Claude Code](https://www.anthropic.com/claude-code) — the agent
+- [Model Context Protocol](https://modelcontextprotocol.io/) — how the agent calls AIDA's tools
+- [OWASP Juice Shop](https://owasp.org/www-project-juice-shop/) — the lab in the screenshot
 - The security community for the open-source tooling
 
 ---
