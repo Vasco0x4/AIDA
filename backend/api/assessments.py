@@ -6,6 +6,7 @@ from datetime import date, datetime
 from fastapi import APIRouter, Depends, HTTPException, status, Body, UploadFile, File
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from database import get_db
 from models import Assessment, AssessmentSection, Card, ReconData, Folder, CommandHistory
@@ -16,6 +17,7 @@ from schemas.assessment import (
     AssessmentListResponse,
     DuplicateAssessmentRequest,
 )
+from services.agent_runner import RunnerClient, RunnerError, get_runner
 from services.assessment_service import AssessmentService
 from services.scan_importer import ScanImporter, ScanImportError
 from services.container_service import ContainerService
@@ -214,9 +216,13 @@ async def update_assessment(
 @router.delete("/{assessment_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_assessment(
     assessment_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    runner: RunnerClient = Depends(get_runner),
 ):
-    """Delete an assessment"""
+    """Delete an assessment, and its agent container if it has one.
+
+    Its MCP keys and LLM gateway tokens go with it (ON DELETE CASCADE).
+    """
     assessment = db.query(Assessment).filter(Assessment.id == assessment_id).first()
     if not assessment:
         raise HTTPException(
@@ -231,7 +237,24 @@ async def delete_assessment(
     await manager.broadcast(event_assessment_deleted(assessment_id))
     logger.info("Assessment deleted", assessment_id=assessment_id)
 
+    await _remove_agent_container(runner, assessment_id)
     return None
+
+
+async def _remove_agent_container(runner: RunnerClient, assessment_id: int) -> None:
+    """aida-runner removes the container, its network and its Claude volume
+    (like `aida rm`; the workspace stays). Never fails the delete: the
+    assessment is already gone, and `aida rm` removes what is left."""
+    try:
+        result = await run_in_threadpool(runner.remove, assessment_id)
+    except RunnerError as exc:
+        logger.warning("Agent container of the deleted assessment not removed",
+                       assessment_id=assessment_id, reason=exc.code, error=exc.message)
+        return
+    removed = [part for part, done in (result.get("removed") or {}).items() if done]
+    if removed or result.get("errors"):
+        logger.info("Agent container of the deleted assessment removed", assessment_id=assessment_id,
+                    removed=removed, errors=result.get("errors") or [])
 
 
 @router.post("/{assessment_id}/duplicate", response_model=AssessmentResponse, status_code=status.HTTP_201_CREATED)

@@ -140,6 +140,8 @@ aida stop "target-corp"                # stop (files and installed tools kept)
 aida rm "target-corp"                  # remove container, network and Claude volume (workspace kept)
 ```
 
+Deleting an assessment removes its agent container the same way. `aida rm` also removes a container whose assessment is already gone.
+
 **Sign-in.** On the AIDA machine, `aida run` asks no password: it signs in through the backend container (anyone who can run `docker exec` there already controls AIDA). Set `AIDA_NO_LOCAL_AUTH=1` to turn this off: it then asks your AIDA username and password.
 
 **Sessions.** Each agent session runs in its own tmux session in the container. **Detach with `Ctrl-b d`**: Claude keeps working, and `aida run` (or the button) attaches again. Several sessions of one assessment can run side by side.
