@@ -106,14 +106,21 @@ export default function Login() {
             </button>
           </form>
 
-          <div className="mt-4 text-center">
+          <div className="mt-4 text-center space-y-1">
+            <p className="text-xs text-neutral-500 dark:text-neutral-400">
+              Forgot your password? Run{' '}
+              <code className="px-1 py-0.5 rounded bg-neutral-100 dark:bg-neutral-700 font-mono text-[0.7rem]">
+                aida reset-password
+              </code>{' '}
+              in your terminal.
+            </p>
             <a
               href="https://github.com/Vasco0x4/AIDA/blob/main/Docs/RESET_PASSWORD.md"
               target="_blank"
               rel="noopener noreferrer"
-              className="text-xs text-neutral-500 hover:text-primary-600 dark:text-neutral-400 dark:hover:text-primary-400 transition-colors"
+              className="text-xs text-neutral-400 hover:text-primary-600 dark:text-neutral-500 dark:hover:text-primary-400 transition-colors"
             >
-              Forgot password?
+              More help
             </a>
           </div>
         </div>

@@ -3,12 +3,12 @@
 aida-hook: log each Bash command of the agent in AIDA's Command History.
 
 Run by Claude Code through the frozen policy (/etc/claude-code/managed-settings.json)
-after every Bash call, in the web console and in the terminal alike:
+after every Bash call:
 PostToolUse for a command that succeeded, PostToolUseFailure for one that
 failed. It reads the hook's JSON on stdin and sends
 
     POST $AIDA_BACKEND_URL/api/agentd/command-log
-    {"session_id", "mode": "web" | "terminal", "command", "stdout", "stderr",
+    {"session_id", "mode": "terminal", "command", "stdout", "stderr",
      "interrupted", "success", "tool_use_id", "duration_ms", "background",
      "agent_id", "agent_type"}   (agent_*: set when a worker ran it)
 
@@ -62,7 +62,7 @@ def build(payload, environ):
         interrupted = interrupted or bool(payload.get("is_interrupt"))
     return {
         "session_id": payload.get("session_id"),
-        "mode": "web" if environ.get("AIDA_SESSION_MODE") == "web" else "terminal",
+        "mode": "terminal",
         "command": clip(command),
         "stdout": clip(stdout),
         "stderr": clip(stderr),

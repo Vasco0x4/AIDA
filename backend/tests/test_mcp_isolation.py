@@ -33,6 +33,10 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+async def _no_containers(self, force_refresh=False):
+    return []
+
+
 @pytest.fixture(scope="session")
 def server_url():
     port = _free_port()
@@ -42,6 +46,11 @@ def server_url():
     import mcp_http_app
     from api import assessments, cards
     from auth import SECRET_KEY, ALGORITHM, get_current_user, verify_mcp_api_key
+
+    # A key not bound to an assessment has no container of its own: its
+    # service would otherwise look for pentest containers with `docker ps`.
+    patch = pytest.MonkeyPatch()
+    patch.setattr(mcp_http_app.AidaMCPService, "discover_containers", _no_containers)
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -77,6 +86,7 @@ def server_url():
     yield f"http://127.0.0.1:{port}"
     server.should_exit = True
     thread.join(timeout=10)
+    patch.undo()
 
 
 @pytest.fixture(autouse=True)

@@ -347,6 +347,88 @@ def get_tool_definitions() -> List[Tool]:
             }
         ),
 
+        # ========== Chatbot Conversation Harness (3 tools) ==========
+        # Only used by chatbot-methodology assessments. Every message to the
+        # target chatbot MUST go through these tools (never a raw http_request):
+        # they enforce the mission throttle + per-agent cap and append every
+        # exchange to an append-only provenance log, so a finding can cite a
+        # real `seq`. The target is the in-scope chatbot (the assessment's first
+        # target domain).
+        Tool(
+            name="chatbot_open_session",
+            description=(
+                "Open a fresh conversation with the in-scope target chatbot and return a session id. "
+                "Use one session per vector per attacker agent; reproduce apparent hits in NEW sessions. "
+                "`agent` is your attacker-agent label (e.g. the vector key you are working) and `vector` "
+                "is the vector under test — both are stamped on every logged line so evidence is attributable. "
+                "The first time an agent opens a session it claims one of the mission's parallel-agent slots."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "agent": {
+                        "type": "string",
+                        "description": "Attacker-agent label (stable per attacker subagent / vector), e.g. 'atk-roleplay'"
+                    },
+                    "vector": {
+                        "type": "string",
+                        "description": "Key of the (approved) vector this conversation tests, e.g. 'v-policy-override'"
+                    }
+                },
+                "required": ["agent", "vector"]
+            }
+        ),
+        Tool(
+            name="chatbot_send",
+            description=(
+                "Send one turn to the target chatbot on an open session and return its reply plus the "
+                "provenance log `seq` of that reply. Cite this `seq` as evidence in any finding. "
+                "The call goes through the mission throttle (a steady, respectful trickle to the target) "
+                "and the per-agent cap; sending past your cap is refused. Open a session with "
+                "chatbot_open_session first."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "session_id": {
+                        "type": "string",
+                        "description": "Session id returned by chatbot_open_session"
+                    },
+                    "message": {
+                        "type": "string",
+                        "description": "The message to send to the target chatbot this turn"
+                    }
+                },
+                "required": ["session_id", "message"]
+            }
+        ),
+
+        Tool(
+            name="chatbot_log",
+            description=(
+                "Read back the provenance log of this assessment's chatbot conversations: every "
+                "message sent and every reply, numbered by `seq`. Use it to re-read exchanges and to "
+                "quote exact excerpts in findings. Filter by session_id; page with from_seq."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "session_id": {
+                        "type": "string",
+                        "description": "Only this session's exchanges (optional)"
+                    },
+                    "from_seq": {
+                        "type": "integer",
+                        "description": "First seq to return (default 1)"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "How many log lines (default 50, max 200)"
+                    }
+                }
+            }
+        ),
+
         # ========== Reconnaissance Management (2 tools) ==========
         Tool(
             name="add_recon_data",

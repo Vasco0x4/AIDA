@@ -1,14 +1,12 @@
-import { useMatch, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { X, Terminal } from '../icons';
 import { usePendingCommands } from '../../contexts/PendingCommandsContext';
 import { useEffect, useState, useRef, useCallback } from 'react';
 import commandSettingsService from '../../services/commandSettingsService';
-import { timeOf } from '../../utils/agentEvents';
+import { timeOf } from '../../utils/formatters';
 
 const CommandApprovalToast = () => {
     const navigate = useNavigate();
-    // The agent console shows its own approvals in the thread.
-    const consoleMatch = useMatch('/assessments/:id/agent');
     const { showBanner, dismissBanner, latestCommand, pendingCount, loadPendingCommands } = usePendingCommands();
     const [progressPercent, setProgressPercent] = useState(100);
     const [timeoutSec, setTimeoutSec] = useState(30);
@@ -40,7 +38,9 @@ const CommandApprovalToast = () => {
             gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.2);
             osc.start(ctx.currentTime);
             osc.stop(ctx.currentTime + 0.2);
-        } catch (e) { }
+        } catch {
+            // No audio (autoplay policy, no AudioContext): the banner is enough.
+        }
     }, []);
 
     // Handle visibility
@@ -102,7 +102,6 @@ const CommandApprovalToast = () => {
     };
 
     if (!visible) return null;
-    if (consoleMatch && pendingCount <= 1 && String(latestCommand?.assessment_id) === consoleMatch.params.id) return null;
 
     const timeLeft = Math.max(0, Math.ceil((progressPercent / 100) * timeoutSec));
 

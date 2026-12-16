@@ -2,12 +2,12 @@
 # ==============================================================================
 # aida — the AIDA command. install.sh links it into your PATH.
 # ==============================================================================
-#   aida start | stop | restart | status | logs | update | doctor | trust
+#   aida start | stop | restart | status | logs | update | doctor | trust | reset-password
 #       manage the platform (shell, needs only Docker)
 #   aida run | shell | ps | rm | stop <assessment>
 #       per-assessment agent containers (aida.py)
 #   aida --assessment <name> [...]
-#       classic launcher for an AI CLI installed on this machine (aida.py)
+#       legacy launcher for an AI CLI installed on this machine (aida.py, unsupported)
 # ==============================================================================
 
 set -euo pipefail
@@ -37,14 +37,15 @@ ${BOLD}Platform${NC}
   aida update             Get the latest version and restart
   aida doctor             Check the installation and explain any problem
   aida trust              Trust AIDA's certificate on this machine (no more browser warning)
+  aida reset-password [user]
+                          Reset a login password when you're locked out
 
 ${BOLD}Agent${NC}
   aida run <assessment>   Run Claude Code inside the assessment's own container
   aida shell <assessment> Open a shell in that container
   aida ps                 List agent containers
   aida stop <assessment>  Stop an agent container
-  aida --assessment <name> [--cli codex|kimi|qwen]
-                          Use an AI CLI installed on this machine
+  aida rm <assessment>    Remove it (the workspace is kept)
 
 Docs: https://github.com/Vasco0x4/AIDA/blob/main/Docs/INSTALLATION.md
 EOF
@@ -236,7 +237,11 @@ cmd_doctor() {
     esac
     local ip
     ip=$(lan_ip)
-    [[ -n "$ip" ]] && info "From other machines: https://${ip}:${AIDA_PORT}"
+    if [[ "$AIDA_BIND" != "0.0.0.0" ]]; then
+        info "Only reachable from this machine (AIDA_BIND=${AIDA_BIND}; AIDA_BIND=0.0.0.0 aida start opens it to the network)"
+    elif [[ -n "$ip" ]]; then
+        info "From other machines: https://${ip}:${AIDA_PORT}"
+    fi
     if curl -fsS --max-time 2 http://127.0.0.1:9876/status >/dev/null 2>&1; then
         ok "Host helper running (open folders / terminals from the UI)"
     else
@@ -292,6 +297,72 @@ cmd_trust() {
 }
 
 # ------------------------------------------------------------------------------
+# reset-password  (for when you are locked out of the web UI)
+# ------------------------------------------------------------------------------
+
+cmd_reset_password() {
+    require_docker; detect_compose
+    [[ "$(container_state aida_backend)" == running ]] || die "AIDA is not running." "Start it first: aida start"
+    local username="${1:-}"
+    section "Reset a login password"
+    local out
+    out=$(compose exec -T -e RP_USER="$username" backend python - <<'PY'
+import os, secrets, string
+from database import SessionLocal
+from models.user import User
+from auth import hash_password
+
+want = (os.environ.get("RP_USER") or "").strip()
+db = SessionLocal()
+users = db.query(User).order_by(User.id).all()
+
+def do_reset(u):
+    temp = "Aida-" + "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(10))
+    u.hashed_password = hash_password(temp)
+    u.must_change_password = True
+    db.commit()
+    print("RESET_OK|%s|%s" % (u.username, temp))
+
+if not users:
+    print("NO_USERS")
+elif want:
+    u = next((x for x in users if x.username == want), None)
+    print("NOT_FOUND|" + ",".join(x.username for x in users)) if u is None else do_reset(u)
+elif len(users) == 1:
+    do_reset(users[0])
+else:
+    print("MANY|" + ",".join(x.username for x in users))
+PY
+) || die "Could not reach the backend." "Check it is up: aida status"
+
+    case "$out" in
+        RESET_OK\|*)
+            local user pass
+            user=$(printf '%s' "$out" | cut -d'|' -f2)
+            pass=$(printf '%s' "$out" | cut -d'|' -f3)
+            log "Password reset for '${user}'."
+            echo "  Temporary password: ${BOLD}${pass}${NC}"
+            echo "  Sign in at ${BOLD}https://localhost:${AIDA_PORT}${NC} — you set your own password right after."
+            ;;
+        NO_USERS)
+            warn "No account exists yet — nothing to reset."
+            echo "  Create the first one with the setup code (${BOLD}aida status${NC} shows it)."
+            ;;
+        NOT_FOUND\|*)
+            warn "No user named '${username}'."
+            echo "  Existing users: ${out#NOT_FOUND|}"
+            echo "  Try: ${BOLD}aida reset-password <username>${NC}"
+            ;;
+        MANY\|*)
+            warn "Several accounts exist: ${out#MANY|}"
+            echo "  Choose one: ${BOLD}aida reset-password <username>${NC}"
+            ;;
+        *)
+            die "Unexpected response from the backend:" "$out" ;;
+    esac
+}
+
+# ------------------------------------------------------------------------------
 # Dispatch
 # ------------------------------------------------------------------------------
 
@@ -312,5 +383,6 @@ case "$cmd" in
     update)  cmd_update ;;
     doctor)  cmd_doctor ;;
     trust)   cmd_trust ;;
+    reset-password|reset_password|resetpw) shift; cmd_reset_password "${1:-}" ;;
     *)       run_python "$@" ;;
 esac

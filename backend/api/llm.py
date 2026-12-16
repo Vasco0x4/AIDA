@@ -3,15 +3,15 @@ Settings › AI and the gateway's control API (admin only, under /api/llm).
 
 - providers: profile per provider kind; the API key is write-only (encrypted,
   never returned, even in part, nor logged);
-- settings: active provider and default budgets;
-- assessment policies: allowed models and hard budget per assessment;
+- settings: active provider;
+- assessment policies: allowed models per assessment;
 - tokens: the per-container gateway tokens (minted for agent containers,
   revocable; the plaintext is returned once, at creation);
-- usage: what each assessment has spent.
+- usage: what each assessment has spent (read only: nothing caps it).
 """
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -24,7 +24,7 @@ from database import SessionLocal, get_db
 from models.assessment import Assessment
 from models.llm import LlmAssessmentPolicy, LlmGatewayToken, LlmProvider, LlmUsage
 from models.user import User
-from services.llm import compat
+from services.llm import compat, context
 from services.llm.crypto import SecretDecryptionError, decrypt_secret, encrypt_secret
 from services.llm.http import upstream_client
 from services.llm.policy import (
@@ -59,13 +59,14 @@ class ProviderUpdate(BaseModel):
     assistant_model: Optional[str] = None
     agent_model: Optional[str] = None
     retest_model: Optional[str] = None
+    # The agent model's context window: "1m", "200k", a number of tokens;
+    # "auto", "" or 0: detected from the model's name.
+    context_window: Optional[Union[int, str]] = None
     manual_prices: Optional[Dict[str, ManualPrice]] = None
 
 
 class SettingsUpdate(BaseModel):
     active_provider: Optional[str] = None
-    default_budget_usd: Optional[float] = Field(None, ge=0, le=1_000_000)
-    default_budget_tokens: Optional[int] = Field(None, ge=0, le=10**12)
     # Workers a session's lead may run at once (services/agentd/agents.py).
     max_workers: Optional[int] = Field(None, ge=1, le=10)
 
@@ -75,10 +76,8 @@ class TestRequest(BaseModel):
 
 
 class PolicyUpdate(BaseModel):
-    # null: back to the defaults (provider's agents + retest models, default budgets)
+    # null: back to the default (the provider's agents and retest models)
     allowed_models: Optional[List[str]] = None
-    budget_usd: Optional[float] = Field(None, ge=0, le=1_000_000)
-    budget_tokens: Optional[int] = Field(None, ge=0, le=10**12)
 
 
 class TokenCreate(BaseModel):
@@ -133,6 +132,7 @@ def _provider_view(kind: str, row: Optional[LlmProvider]) -> Dict[str, Any]:
         "agent_model": row.agent_model if row else None,
         "retest_model": row.retest_model if row else None,
     }
+    window = context.effective(models["agent_model"], row.context_window if row else None)
     manual = (row.manual_prices or {}) if row else {}
     prices = {}
     for model in {m for m in models.values() if m}:
@@ -148,6 +148,10 @@ def _provider_view(kind: str, row: Optional[LlmProvider]) -> Dict[str, Any]:
         "has_key": bool(row and row.api_key_encrypted),
         "key_updated_at": _iso(row.key_updated_at) if row else None,
         **models,
+        # The agent model's window: set here, else detected from its name.
+        "context_window": row.context_window if row else None,
+        "context_window_detected": context.detect(models["agent_model"]).tokens,
+        "context_window_effective": window.tokens,
         "experimental": {m: not is_claude_model(m) for m in models.values() if m},
         "model_prices": prices,
         "manual_prices": manual,
@@ -162,8 +166,6 @@ def _settings_view(db: Session) -> Dict[str, Any]:
     rows = {r.kind: r for r in db.query(LlmProvider).all()}
     return {
         "active_provider": settings.active_provider,
-        "default_budget_usd": float(settings.default_budget_usd),
-        "default_budget_tokens": int(settings.default_budget_tokens),
         "max_workers": settings.max_workers if settings.max_workers is not None else 3,
         "providers": [_provider_view(kind, rows.get(kind)) for kind in PRESETS],
     }
@@ -196,10 +198,6 @@ def update_settings(payload: SettingsUpdate, db: Session = Depends(get_db)):
             _kind(payload.active_provider)
             get_provider(db, payload.active_provider, create=True)
         settings.active_provider = payload.active_provider
-    if payload.default_budget_usd is not None:
-        settings.default_budget_usd = Decimal(str(payload.default_budget_usd))
-    if payload.default_budget_tokens is not None:
-        settings.default_budget_tokens = payload.default_budget_tokens
     if payload.max_workers is not None:
         settings.max_workers = payload.max_workers
     db.commit()
@@ -227,6 +225,11 @@ def update_provider(kind: str, payload: ProviderUpdate, db: Session = Depends(ge
     for name in ("assistant_model", "agent_model", "retest_model"):
         if name in fields:
             setattr(row, name, _clean_model(getattr(payload, name)))
+    if "context_window" in fields:
+        try:
+            row.context_window = context.parse(payload.context_window)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
     if payload.manual_prices is not None:
         if len(payload.manual_prices) > 100:
             raise HTTPException(status_code=400, detail="Too many manual prices")
@@ -312,8 +315,8 @@ def _store_test_result(kind: str, model: str, result: Dict[str, Any]) -> Dict[st
         if not price:
             result["checks"].append(compat.make_check(
                 "price", "Price unknown", "warn",
-                "no price for this model: the token cap applies; set a manual price to use the "
-                "$ budget"))
+                "no price for this model: its cost is counted in tokens; set a manual price "
+                "to see it in dollars"))
         row.last_test = result
         row.last_tested_at = datetime.now(timezone.utc)
         row.count_tokens_supported = result["count_tokens_supported"]
@@ -343,9 +346,6 @@ def _policy_view(db: Session, assessment: Assessment) -> Dict[str, Any]:
         "retest_model": provider.retest_model if provider else None,
         "allowed_models": policy.allowed_models,
         "models_overridden": policy.models_overridden,
-        "budget_usd": float(policy.budget_usd) if policy.budget_usd is not None else None,
-        "budget_tokens": policy.budget_tokens,
-        "budget_overridden": policy.budget_overridden,
         "spent_usd": float(spend.usd),
         "unpriced_tokens": spend.unpriced_tokens,
         "calls": spend.calls,
@@ -368,10 +368,6 @@ def update_policy(assessment_id: int, payload: PolicyUpdate, db: Session = Depen
     if "allowed_models" in fields:
         models = [m for m in (_clean_model(x) for x in payload.allowed_models or []) if m]
         row.allowed_models = models or None
-    if "budget_usd" in fields:
-        row.budget_usd = Decimal(str(payload.budget_usd)) if payload.budget_usd is not None else None
-    if "budget_tokens" in fields:
-        row.budget_tokens = payload.budget_tokens
     db.commit()
     return _policy_view(db, assessment)
 
@@ -395,8 +391,6 @@ def usage_summary(db: Session = Depends(get_db)):
         .group_by(LlmUsage.assessment_id, LlmUsage.source)
         .all()
     )
-    settings = get_settings(db)
-    provider = get_provider(db, settings.active_provider) if settings.active_provider else None
     names = dict(db.query(Assessment.id, Assessment.name).all())
     out = []
     for assessment_id, source, calls, usd, total, unpriced, refused, last in rows:
@@ -410,13 +404,7 @@ def usage_summary(db: Session = Depends(get_db)):
             "tokens": int(total),
             "unpriced_tokens": int(unpriced),
             "last_call_at": _iso(last),
-            "budget_usd": None,
-            "budget_tokens": None,
         }
-        if assessment_id is not None and assessment_id in names:
-            policy = effective_policy(db, assessment_id, provider, settings)
-            entry["budget_usd"] = float(policy.budget_usd) if policy.budget_usd is not None else None
-            entry["budget_tokens"] = policy.budget_tokens
         out.append(entry)
     out.sort(key=lambda e: e["last_call_at"] or "", reverse=True)
     return {"assessments": out}

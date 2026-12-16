@@ -1,6 +1,6 @@
 """
 The LLM gateway (llm_gateway.py) against a fake provider: container tokens,
-transparent relay, model allowlist, hard budget and usage metering.
+transparent relay, model allowlist and usage metering (no cap).
 """
 import json
 from datetime import datetime, timedelta, timezone
@@ -374,46 +374,20 @@ async def test_tokens_only_see_their_assessment_policy(setup, db):
     assert {r.assessment_id for r in usage_rows(db) if r.status_code == 200} == {other.id}
 
 
-# --- hard budget --------------------------------------------------------------------
+# --- usage of unpriced models ------------------------------------------------------
 
-async def test_budget_stops_the_next_call(setup, db):
-    _, provider, assessment, token = setup
-    db.add(LlmAssessmentPolicy(assessment_id=assessment.id, budget_usd=Decimal("0.0005")))
-    db.commit()
-    first = await call("POST", "/llm/v1/messages", token, content=body())
-    assert first.status_code == 200  # under budget when it started
-    second = await call("POST", "/llm/v1/messages", token, content=body())
-    assert_anthropic_error(second, 429, "rate_limit_error")
-    assert "budget reached: $0.0007 spent of $0.0005" in second.json()["error"]["message"]
-    assert "retry-after" not in second.headers
-    assert len(provider.requests) == 1
-
-
-async def test_default_budget_applies(setup, db):
-    from models.llm import LlmSettings
-    _, provider, assessment, token = setup
-    settings = db.get(LlmSettings, 1)
-    settings.default_budget_usd = Decimal("0")
-    db.commit()
-    resp = await call("POST", "/llm/v1/messages", token, content=body())
-    assert_anthropic_error(resp, 429, "rate_limit_error")
-    assert provider.requests == []
-
-
-async def test_unknown_price_counts_against_the_token_cap(make, fake_provider, db):
+async def test_unknown_price_is_metered_in_tokens_and_never_capped(make, fake_provider, db):
     make.llm_provider("deepinfra", agent_model="zai-org/GLM-4.6", retest_model=None)
     assessment = make.assessment()
     token = make.gateway_token(assessment)
-    db.add(LlmAssessmentPolicy(assessment_id=assessment.id, budget_tokens=30_000))
-    db.commit()
     fake_provider.on("/anthropic/v1/messages",
                      lambda r: stream_response(message_stream(model="zai-org/GLM-4.6")))
-    assert (await call("POST", "/llm/v1/messages", token, content=body("zai-org/GLM-4.6"))).status_code == 200
-    [row] = usage_rows(db, assessment.id)
-    assert row.cost_usd is None and row.price_source is None  # 33,042 tokens at unknown price
-    refused = await call("POST", "/llm/v1/messages", token, content=body("zai-org/GLM-4.6"))
-    assert_anthropic_error(refused, 429, "rate_limit_error")
-    assert "token cap" in refused.json()["error"]["message"]
+    for _ in range(3):
+        resp = await call("POST", "/llm/v1/messages", token, content=body("zai-org/GLM-4.6"))
+        assert resp.status_code == 200
+    rows = usage_rows(db, assessment.id)
+    assert len(rows) == 3
+    assert all(r.cost_usd is None and r.price_source is None for r in rows)
 
 
 async def test_manual_price_turns_tokens_into_dollars(make, fake_provider, db):
@@ -453,16 +427,6 @@ async def test_count_tokens_404_when_the_provider_lacks_it(setup, db):
     resp = await call("POST", "/llm/v1/messages/count_tokens", token, content=count)
     assert_anthropic_error(resp, 404, "not_found_error")
     assert provider.requests == []  # known unsupported: not even asked
-
-
-async def test_count_tokens_still_works_over_budget(setup, db):
-    _, provider, assessment, token = setup
-    db.add(LlmAssessmentPolicy(assessment_id=assessment.id, budget_usd=Decimal("0")))
-    db.commit()
-    provider.on("/v1/messages/count_tokens", httpx.Response(200, json={"input_tokens": 9}))
-    resp = await call("POST", "/llm/v1/messages/count_tokens", token,
-                      content=json.dumps({"model": "claude-haiku-5-5", "messages": []}))
-    assert resp.status_code == 200
 
 
 async def test_models_lists_the_assessment_models(setup):

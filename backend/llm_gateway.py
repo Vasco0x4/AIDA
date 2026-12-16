@@ -19,8 +19,8 @@ It is a transparent relay, per Claude Code's gateway compatibility guide:
 - upstream errors keep their status and body, retry-after is sent as whole
   seconds, x-should-retry and anthropic-ratelimit-* are passed through.
 On the way it refuses a model outside the assessment's list (it never rewrites
-one), refuses the next call once the assessment's hard budget is reached, and
-records one usage row per call, read from message_start / message_delta.
+one) and records one usage row per call, read from message_start /
+message_delta (what each assessment spent, for Settings > AI; nothing caps it).
 
 It runs as its own ASGI app, in front of the API middlewares: the request
 logger and the rate limiter must not wrap long-lived streams.
@@ -246,9 +246,9 @@ def _record(ctx: "GatewayContext | GatewayRefusal", meta: CallMeta, *, status: i
     )
 
 
-def _resolve(token: str, model: Optional[str], check_budget: bool):
+def _resolve(token: str, model: Optional[str]):
     with SessionLocal() as db:
-        return llm_policy.resolve_call(db, token, model, check_budget)
+        return llm_policy.resolve_call(db, token, model)
 
 
 def _list_models(token: str):
@@ -382,7 +382,7 @@ async def messages(request: Request) -> Response:
     model = payload.get("model") if isinstance(payload.get("model"), str) else None
     meta = _call_meta(request, model, payload.get("stream") is True)
 
-    ctx = await run_in_threadpool(_resolve, token, model, True)
+    ctx = await run_in_threadpool(_resolve, token, model)
     if isinstance(ctx, GatewayRefusal):
         return await _refuse(ctx, meta)
     try:
@@ -432,8 +432,8 @@ async def count_tokens(request: Request) -> Response:
     body, payload = parsed
     model = payload.get("model") if isinstance(payload.get("model"), str) else None
 
-    # Token counting is free: no budget check, no usage row.
-    ctx = await run_in_threadpool(_resolve, token, model, False)
+    # Token counting is free: no usage row.
+    ctx = await run_in_threadpool(_resolve, token, model)
     if isinstance(ctx, GatewayRefusal):
         return anthropic_error(ctx.status, ctx.error_type, ctx.message)
     not_supported = anthropic_error(

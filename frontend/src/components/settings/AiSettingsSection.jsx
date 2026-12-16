@@ -27,8 +27,7 @@ import {
 
 const MODEL_ROLES = [
   { key: 'agent_model', label: 'Agents', help: 'Runs the pentest agents in the assessment containers.' },
-  { key: 'retest_model', label: 'Retest', help: 'Short runs that retest one finding. A cheaper model is fine.' },
-  { key: 'assistant_model', label: 'Assistant', help: 'The AIDA chat assistant.' },
+  { key: 'retest_model', label: 'Second model', help: 'Also allowed for the agents: switch to it with /model in the terminal. A cheaper model is fine.' },
 ];
 
 const CARD = 'bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg p-4';
@@ -44,6 +43,13 @@ function formatUsd(value) {
   if (value > 0 && value < 0.0001) return '< $0.0001';
   if (value > 0 && value < 0.01) return `$${value.toFixed(4)}`;
   return `$${value.toFixed(2)}`;
+}
+
+function formatTokens(tokens) {
+  if (!tokens) return '—';
+  if (tokens % 1000000 === 0) return `${tokens / 1000000}M`;
+  if (tokens % 1000 === 0) return `${tokens / 1000}K`;
+  return tokens.toLocaleString();
 }
 
 function formatPrice(price) {
@@ -63,6 +69,8 @@ function formFromProvider(provider) {
     assistant_model: provider?.assistant_model || '',
     base_url: provider?.base_url || '',
     auth_type: provider?.auth_type || 'bearer',
+    // '' = detected from the agents model's name
+    context_window: provider?.context_window ? formatTokens(provider.context_window).toLowerCase() : '',
     manual_prices: prices,
   };
 }
@@ -130,7 +138,6 @@ function AiSettingsSection() {
   const [testModel, setTestModel] = useState('');
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
-  const [budget, setBudget] = useState({ usd: '', tokens: '' });
   const [usage, setUsage] = useState([]);
   const [busy, setBusy] = useState('');
   const [messages, setMessages] = useState({});
@@ -148,7 +155,6 @@ function AiSettingsSection() {
 
   const applySettings = (data, keepSelection = true) => {
     setSettings(data);
-    setBudget({ usd: String(data.default_budget_usd), tokens: String(data.default_budget_tokens) });
     const kind = keepSelection && selected ? selected : (data.active_provider || 'anthropic');
     setSelected(kind);
     const p = data.providers.find((x) => x.kind === kind);
@@ -253,6 +259,7 @@ function AiSettingsSection() {
         agent_model: form.agent_model.trim() || null,
         retest_model: form.retest_model.trim() || null,
         assistant_model: form.assistant_model.trim() || null,
+        context_window: form.context_window.trim() || 'auto',
         manual_prices: manual,
       };
       if (selected === 'custom') Object.assign(body, { base_url: form.base_url, auth_type: form.auth_type });
@@ -280,30 +287,13 @@ function AiSettingsSection() {
     }
   };
 
-  const saveBudget = async () => {
-    const usd = parseFloat(budget.usd);
-    const tokens = parseInt(budget.tokens, 10);
-    if (Number.isNaN(usd) || usd < 0 || Number.isNaN(tokens) || tokens < 0) {
-      flash('budget', 'error', 'Enter a budget in dollars and a token cap (0 or more)');
-      return;
-    }
-    setBusy('budget');
-    try {
-      applySettings(await updateLlmSettings({ default_budget_usd: usd, default_budget_tokens: tokens }));
-      flash('budget', 'success', 'Budget saved');
-    } catch (err) {
-      flash('budget', 'error', errorText(err, 'Failed to save the budget'));
-    } finally {
-      setBusy('');
-    }
-  };
 
   if (!isAdmin) {
     return (
       <div className={`${CARD} flex items-start gap-2`}>
         <Lock className="w-4 h-4 text-neutral-500 mt-0.5" />
         <p className="text-sm text-neutral-700 dark:text-neutral-300">
-          Only administrators can change the AI provider, its key and the budgets.
+          Only administrators can change the AI provider and its key.
         </p>
       </div>
     );
@@ -321,7 +311,8 @@ function AiSettingsSection() {
   const models = modelLists[provider.kind] || [];
   const datalistId = `llm-models-${provider.kind}`;
   const savedTest = testResult || provider.last_test;
-  const modelsDirty = MODEL_ROLES.some((r) => (form[r.key] || '') !== (provider[r.key] || ''));
+  const modelsDirty = MODEL_ROLES.some((r) => (form[r.key] || '') !== (provider[r.key] || ''))
+    || form.context_window !== formFromProvider(provider).context_window;
 
   return (
     <div className="space-y-6">
@@ -330,7 +321,7 @@ function AiSettingsSection() {
           <Cpu className="w-4 h-4" /> AI provider
         </h2>
         <p className="text-xs text-neutral-500 dark:text-neutral-400">
-          Agents run as Claude Agent inside each assessment&apos;s container. Their model calls go through the
+          Agents run as Claude Code inside each assessment&apos;s container. Their model calls go through the
           AIDA gateway, which adds your provider key on the way out: the key stays in the backend, encrypted,
           and never enters a container.
         </p>
@@ -468,11 +459,27 @@ function AiSettingsSection() {
           })}
         </div>
 
+        <div className="mt-3">
+          <div className="flex items-center gap-2 mb-1">
+            <label className="text-xs font-medium text-neutral-700 dark:text-neutral-300">Context window</label>
+            <span className="text-xs text-neutral-400">
+              Of the agents model. Detected from its name: {formatTokens(provider.context_window_detected)}.
+            </span>
+          </div>
+          <input value={form.context_window} spellCheck={false}
+            placeholder={`auto (${formatTokens(provider.context_window_detected)})`}
+            onChange={(e) => setForm({ ...form, context_window: e.target.value })} className={`${FIELD} w-40 font-mono`} />
+          <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
+            1m, 200k or a number of tokens; empty uses the detected size. Claude compacts the conversation before
+            it fills. For one launch: <code className="font-mono">aida run --context 1m</code>.
+          </p>
+        </div>
+
         {pricedModels.some(needsManualPrice) && (
           <div className="mt-4 p-3 rounded-lg bg-neutral-50 dark:bg-neutral-900/40 border border-neutral-200 dark:border-neutral-700">
             <p className="text-xs text-neutral-600 dark:text-neutral-400 mb-2">
-              No automatic price for these models. Enter the provider&apos;s price in $ per million tokens to count
-              them against the dollar budget; without a price, their tokens count against the token cap.
+              No automatic price for these models. Enter the provider&apos;s price in $ per million tokens to see
+              their cost in dollars under Usage; without a price, Usage counts their tokens.
             </p>
             {[...new Set(pricedModels.filter(needsManualPrice))].map((model) => {
               const p = form.manual_prices[model] || { input: '', output: '' };
@@ -530,38 +537,6 @@ function AiSettingsSection() {
         <Message message={messages.test} />
       </div>
 
-      {/* Budget */}
-      <div className={CARD}>
-        <h3 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">Budget per assessment</h3>
-        <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5 mb-3">
-          A hard cap enforced by the gateway. Once an assessment reaches it, its next model call is refused with a
-          clear error; the call in progress finishes.
-        </p>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <div>
-            <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">Dollar budget</label>
-            <div className="flex items-center gap-2">
-              <span className="text-sm text-neutral-500">$</span>
-              <input type="number" min="0" step="0.5" value={budget.usd}
-                onChange={(e) => setBudget({ ...budget, usd: e.target.value })} className={INPUT} />
-            </div>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-              Token cap when the price is unknown
-            </label>
-            <input type="number" min="0" step="1000000" value={budget.tokens}
-              onChange={(e) => setBudget({ ...budget, tokens: e.target.value })} className={INPUT} />
-          </div>
-        </div>
-        <div className="flex justify-end mt-3">
-          <button onClick={saveBudget} disabled={busy === 'budget'} className={BUTTON}>
-            <Save className="w-3 h-3" /> Save
-          </button>
-        </div>
-        <Message message={messages.budget} />
-      </div>
-
       {/* Usage */}
       <div className={CARD}>
         <h3 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 mb-3">Usage</h3>
@@ -575,27 +550,22 @@ function AiSettingsSection() {
                   <th className="py-1.5 pr-3 font-medium">Assessment</th>
                   <th className="py-1.5 pr-3 font-medium text-right">Calls</th>
                   <th className="py-1.5 pr-3 font-medium text-right">Spent</th>
-                  <th className="py-1.5 pr-3 font-medium text-right">Budget</th>
                   <th className="py-1.5 pr-3 font-medium text-right">Unpriced tokens</th>
                   <th className="py-1.5 font-medium">Last call</th>
                 </tr>
               </thead>
               <tbody>
-                {usage.map((u) => {
-                  const over = u.budget_usd !== null && u.spent_usd >= u.budget_usd;
-                  return (
+                {usage.map((u) => (
                     <tr key={`${u.assessment_id}-${u.source}`} className="border-b border-neutral-100 dark:border-neutral-700/50 text-neutral-700 dark:text-neutral-300">
                       <td className="py-1.5 pr-3">
                         {u.source === 'test' ? <span className="italic">Compatibility tests</span> : (u.assessment_name || 'Deleted assessment')}
                       </td>
                       <td className="py-1.5 pr-3 text-right">{u.calls}{u.refused ? ` (+${u.refused} refused)` : ''}</td>
-                      <td className={`py-1.5 pr-3 text-right ${over ? 'text-red-600 dark:text-red-400 font-medium' : ''}`}>{formatUsd(u.spent_usd)}</td>
-                      <td className="py-1.5 pr-3 text-right">{u.budget_usd !== null ? formatUsd(u.budget_usd) : '—'}</td>
+                      <td className="py-1.5 pr-3 text-right">{formatUsd(u.spent_usd)}</td>
                       <td className="py-1.5 pr-3 text-right">{u.unpriced_tokens ? u.unpriced_tokens.toLocaleString() : '—'}</td>
                       <td className="py-1.5">{u.last_call_at ? new Date(u.last_call_at).toLocaleString() : '—'}</td>
                     </tr>
-                  );
-                })}
+                ))}
               </tbody>
             </table>
           </div>
