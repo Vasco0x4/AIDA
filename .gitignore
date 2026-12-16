@@ -18,6 +18,8 @@ backend.log
 frontend.log
 backend/logs/*.log
 backend/logs/*.log.*
+# Chatbot conversation logs (client data): never committed
+backend/logs/assessment-*/
 !backend/logs/.gitkeep
 
 # Environment

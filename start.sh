@@ -157,8 +157,11 @@ case "$(env_value POSTGRES_PASSWORD backend/.env)" in
     ""|aida|aida_secure_password_change_me)
         set_env_value POSTGRES_PASSWORD "$(random_string 48 'A-Za-z0-9')" backend/.env
         log "Generated a random database password (backend/.env)"
-        hint "AIDA versions before 1.2 expect the old one: to go back to one, see" \
-             "\"Going back to an older version\" in Docs/INSTALLATION.md" ;;
+        # Only an existing database (an upgrade) knows the old password.
+        if docker volume inspect aida_postgres_data >/dev/null 2>&1; then
+            hint "AIDA versions before 1.2 expect the old one: to go back to one, see" \
+                 "\"Going back to an older version\" in Docs/INSTALLATION.md"
+        fi ;;
 esac
 # AIDA always uses its own Postgres (aida_postgres), through a Unix socket.
 case "$(env_value POSTGRES_HOST backend/.env)" in
@@ -448,9 +451,14 @@ else
     print_setup_code
 fi
 echo
-echo "  Next: create an assessment in the web UI, then launch the agent:"
-echo "    ${BOLD}aida run \"<assessment>\"${NC}        Claude Code inside the assessment's container"
-echo "    ${BOLD}aida --assessment \"<assessment>\"${NC}  or with Claude Code / Codex installed here"
+if [[ "$(setup_required)" == "true" ]]; then
+    echo "  Next: open the web UI and create your account with the setup code."
+    echo "  A guide then walks you through the rest: your AI key, your first"
+    echo "  assessment, and the agent."
+else
+    echo "  Next: open an assessment in the web UI and click Open in terminal, or run:"
+    echo "    ${BOLD}aida run \"<assessment>\"${NC}   Claude Code inside the assessment's container"
+fi
 echo
 echo "  ${DIM}aida status · aida logs · aida stop · aida update · aida doctor${NC}"
 echo

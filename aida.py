@@ -657,9 +657,9 @@ def resolve_workspace(assessment_name: str, backend_url: str, token: str = "") -
             # Backend is not reachable at all — don't retry, fail fast
             console.print("\n[red]✗ Failed to connect to AIDA backend[/red]\n")
             console.print("[yellow]Troubleshooting:[/yellow]")
-            console.print("  1. Check: [cyan]docker-compose ps[/cyan]")
+            console.print("  1. Check: [cyan]aida status[/cyan]")
             console.print("  2. Start: [cyan]aida start[/cyan]")
-            console.print("  3. Test:  [cyan]curl http://localhost:8000/health[/cyan]\n")
+            console.print("  3. Still failing: [cyan]aida doctor[/cyan]\n")
             sys.exit(1)
 
         except (httpx.ReadError, httpx.WriteError, httpx.PoolTimeout, httpx.ConnectTimeout, httpx.ReadTimeout) as e:
@@ -670,25 +670,27 @@ def resolve_workspace(assessment_name: str, backend_url: str, token: str = "") -
             else:
                 console.print(f"\n[red]✗ Backend connection failed after {max_retries} attempts: {e}[/red]\n")
                 console.print("[yellow]Troubleshooting:[/yellow]")
-                console.print("  1. Check: [cyan]docker-compose ps[/cyan]")
-                console.print("  2. Restart backend: [cyan]docker-compose restart backend[/cyan]")
-                console.print("  3. Check logs: [cyan]docker-compose logs backend --tail=50[/cyan]\n")
+                console.print("  1. Check: [cyan]aida status[/cyan]")
+                console.print("  2. Restart: [cyan]aida restart[/cyan]")
+                console.print("  3. Check logs: [cyan]aida logs backend[/cyan]\n")
                 sys.exit(1)
 
     return None
+
+
+def _web_url(path: str = "") -> str:
+    """The web UI on this machine (start.sh writes .aida/port for a custom port)."""
+    port_file = AIDA_ROOT / ".aida" / "port"
+    port = os.getenv("AIDA_PORT") or (port_file.read_text().strip() if port_file.exists() else "31337")
+    return f"https://localhost:{port}{path}"
 
 
 def show_assessment_not_found(assessment_name: str, backend_url: str):
     """Display detailed error when assessment workspace cannot be resolved"""
     console.print(f"\n[red]✗ Cannot load assessment '{assessment_name}'[/red]\n")
 
-    container_pref = CONTAINER_PREFS_FILE.read_text().strip() if CONTAINER_PREFS_FILE.exists() else "aida-pentest"
-
-    if container_pref == "exegol" and not check_exegol_installed():
-        console.print("[yellow]⚠ No Exegol container detected on this system[/yellow]\n")
-        console.print("[bold]Start an Exegol container before using AIDA:[/bold]")
-        console.print("  [cyan]exegol start <name>[/cyan]\n")
-
+    console.print("  Check the name: it is the assessment's name in the web UI (quote it if it has spaces).")
+    console.print(f"  No assessment yet? Create one there first:\n  → [cyan]{_web_url()}[/cyan]\n")
     sys.exit(1)
 
 
@@ -1383,7 +1385,7 @@ def _check_agent_prerequisites() -> None:
         sys.exit(1)
     if _container_state(BACKEND_CONTAINER) != "running":
         console.print(f"[red]✗ Backend container '{BACKEND_CONTAINER}' is not running[/red]")
-        console.print("  → [cyan]./start.sh[/cyan]\n")
+        console.print("  → [cyan]aida start[/cyan]\n")
         sys.exit(1)
 
 
@@ -1449,11 +1451,9 @@ def _agent_api_failure(exc: AgentApiError, assessment_name: str) -> None:
                           "then [cyan]aida restart[/cyan] if aida_runner is down")
         console.print()
     elif exc.code in ("llm_not_configured", "invalid_model"):
-        port_file = AIDA_ROOT / ".aida" / "port"   # start.sh writes it for a custom port
-        port = os.getenv("AIDA_PORT") or (port_file.read_text().strip() if port_file.exists() else "31337")
         console.print(f"[red]✗ {exc.message}[/red]")
         console.print(f"  Add your API key in Settings › AI, then run this again:\n"
-                      f"  → [cyan]https://localhost:{port}/settings?tab=ai[/cyan]\n")
+                      f"  → [cyan]{_web_url('/settings?tab=ai')}[/cyan]\n")
     elif exc.status == 404 and not exc.code:
         console.print("[red]✗ This AIDA backend has no agent session routes yet[/red]  → [cyan]aida update[/cyan]\n")
     elif exc.status == 403:
@@ -1507,7 +1507,7 @@ def _find_agent_container(assessment: str) -> str:
         if assessment == aid or assessment.strip().lower() == aname.strip().lower():
             return name
     console.print(f"[red]✗ No agent container for '{assessment}'[/red] — start one with "
-                  f"[cyan]./aida run \"{assessment}\"[/cyan]\n")
+                  f"[cyan]aida run \"{assessment}\"[/cyan]\n")
     sys.exit(1)
 
 
@@ -1795,11 +1795,11 @@ def agent_stop(assessment):
 @click.argument("assessment")
 @click.option("-f", "--force", is_flag=True, help="Don't ask for confirmation")
 def agent_rm(assessment, force):
-    """Remove ASSESSMENT's agent container, network and Claude login (the workspace is kept)."""
+    """Remove ASSESSMENT's agent container, network and Claude settings (the workspace is kept)."""
     container = _find_agent_container(assessment)
     if not force and not click.confirm(
         f"Remove {container}? Workspace files stay on disk; tools installed in the container, "
-        "and its Claude login and conversations, are lost"
+        "and its Claude settings and conversations, are lost"
     ):
         return
     _container_request(assessment, remove=True)

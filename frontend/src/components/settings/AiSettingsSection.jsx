@@ -27,8 +27,7 @@ import {
 
 const MODEL_ROLES = [
   { key: 'agent_model', label: 'Agents', help: 'Runs the pentest agents in the assessment containers.' },
-  { key: 'retest_model', label: 'Retest', help: 'Short runs that retest one finding. A cheaper model is fine.' },
-  { key: 'assistant_model', label: 'Assistant', help: 'The AIDA chat assistant.' },
+  { key: 'retest_model', label: 'Second model', help: 'Also allowed for the agents: switch to it with /model in the terminal. A cheaper model is fine.' },
 ];
 
 const CARD = 'bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg p-4';
@@ -322,7 +321,7 @@ function AiSettingsSection() {
           <Cpu className="w-4 h-4" /> AI provider
         </h2>
         <p className="text-xs text-neutral-500 dark:text-neutral-400">
-          Agents run as Claude Agent inside each assessment&apos;s container. Their model calls go through the
+          Agents run as Claude Code inside each assessment&apos;s container. Their model calls go through the
           AIDA gateway, which adds your provider key on the way out: the key stays in the backend, encrypted,
           and never enters a container.
         </p>

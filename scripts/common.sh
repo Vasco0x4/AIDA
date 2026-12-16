@@ -161,8 +161,12 @@ container_health() {
 port_owner() {
     local port=$1 proc=""
     if command -v lsof >/dev/null 2>&1; then
-        proc=$(lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null | awk 'NR==2 {print $1}')
-    elif command -v ss >/dev/null 2>&1; then
+        # Only a real lsof's table (BusyBox's ignores the filters and lists
+        # every open file: its PID 1 was taken for a program name).
+        proc=$(lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null \
+            | awk 'NR==1 && $1 != "COMMAND" {exit} NR==2 {print $1}')
+    fi
+    if [[ -z "$proc" ]] && command -v ss >/dev/null 2>&1; then
         proc=$(ss -tlnpH "sport = :$port" 2>/dev/null | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | head -1)
     fi
     if [[ -n "$proc" ]] && ! echo "$proc" | grep -qiE 'orbstack|com\.docke|docker|vpnkit|rootlessk'; then

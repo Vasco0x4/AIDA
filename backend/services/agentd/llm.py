@@ -51,7 +51,10 @@ def choose_model(db: Session, assessment_id: int, requested: Optional[str]) -> M
     policy = effective_policy(db, assessment_id, provider, get_settings(db))
     allowed = policy.allowed_models
     model = (requested or "").strip() or provider.agent_model or (allowed[0] if allowed else "")
-    if not model or not model_allowed(model, allowed):
+    if not model:
+        raise ModelRefused("No model is chosen for the agents yet: pick the agents model in "
+                           "Settings > AI (or connect the AI from the dashboard's guide).")
+    if not model_allowed(model, allowed):
         raise ModelRefused(f"Model {model or '(none)'} is not allowed for this assessment "
                            f"(allowed: {', '.join(allowed) or 'none'}).")
     return ModelChoice(model=model, allowed=allowed, provider=provider)

@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { X, Globe, Code, Server, Smartphone, Network, FileText, ShieldCheck, ChevronRight, ArrowLeft, Check, AlertTriangle, Split } from 'lucide-react';
+import { X, Globe, Code, Server, Smartphone, Network, FileText, ShieldCheck, Bot, ChevronRight, ArrowLeft, Check, AlertTriangle, Split } from 'lucide-react';
 import apiClient from '../../services/api';
 import asvsService from '../../services/asvsService';
 import { parseTokens, resolveTokens } from '../../utils/asvsParse';
@@ -12,6 +12,7 @@ const TEMPLATE_ICONS = {
   network: Network,
   file: FileText,
   shield: ShieldCheck,
+  bot: Bot,
 };
 
 // OWASP ASVS v5.0 chapters (id, name). Cumulative req counts per level (all chapters):
