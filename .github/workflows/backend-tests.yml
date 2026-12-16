@@ -1,18 +1,25 @@
 name: Backend tests
 
 # pytest: MCP auth rules for API keys, per-key MCP client contexts (agents
-# on different assessments side by side), and the host helper's /launch.
+# on different assessments side by side), the LLM gateway against a fake
+# provider (no network), the agent session routes `aida run` uses, the agent
+# container routes and aida-runner (and its Docker proxy) against a fake
+# Docker Engine, and the host helper's /launch.
 
 on:
   pull_request:
     paths:
       - 'backend/**'
+      - 'agent/aida-hook'
+      - 'runner/**'
       - 'tools/**'
       - '.github/workflows/backend-tests.yml'
   push:
     branches: [main]
     paths:
       - 'backend/**'
+      - 'agent/aida-hook'
+      - 'runner/**'
       - 'tools/**'
       - '.github/workflows/backend-tests.yml'
   workflow_dispatch:
@@ -55,6 +62,9 @@ jobs:
       - name: Backend tests
         working-directory: backend
         run: python -m pytest -v
+
+      - name: aida-runner tests
+        run: python -m pytest -v runner/tests
 
       - name: Host helper tests
         run: python -m pytest -v tools/tests

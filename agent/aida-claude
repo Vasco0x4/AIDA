@@ -1,17 +1,33 @@
 #!/usr/bin/env bash
-# Start Claude Code with the AIDA system prompt and MCP config that
-# `aida run` writes into ~/.aida/ for this assessment container.
-# Extra arguments are passed through to `claude` (e.g. --continue).
+# Start Claude Code with the AIDA system prompt and MCP config.
+#
+# `aida run` writes a session's files in its own folder ($AIDA_SESSION_DIR,
+# ~/.aida/sessions/<id>/), so sessions that run side by side never share a
+# gateway token, a model or a prompt. ~/.aida/mcp.json is the container's.
+# Extra arguments are passed through to `claude` (e.g. --resume <id>).
 set -u
 
 AIDA_DIR="$HOME/.aida"
+SESSION_DIR="${AIDA_SESSION_DIR:-$AIDA_DIR}"
 args=()
 
-if [ -f "$AIDA_DIR/system-prompt.md" ]; then
-    args+=(--system-prompt "$(cat "$AIDA_DIR/system-prompt.md")")
+# The session's gateway token and model slots (0600), never in a command line.
+if [ -f "$SESSION_DIR/terminal.env" ]; then
+    set -a
+    # shellcheck source=/dev/null
+    . "$SESSION_DIR/terminal.env"
+    set +a
+fi
+
+if [ -f "$SESSION_DIR/system-prompt.md" ]; then
+    args+=(--system-prompt "$(cat "$SESSION_DIR/system-prompt.md")")
 fi
 if [ -f "$AIDA_DIR/mcp.json" ]; then
     args+=(--mcp-config "$AIDA_DIR/mcp.json")
+fi
+# The workers the lead may launch, one per mission ("{}" when there are none).
+if [ -s "$SESSION_DIR/agents.json" ] && [ "$(cat "$SESSION_DIR/agents.json")" != "{}" ]; then
+    args+=(--agents "$(cat "$SESSION_DIR/agents.json")")
 fi
 if [ "${AIDA_SKIP_PERMISSIONS:-0}" = "1" ]; then
     args+=(--dangerously-skip-permissions)
@@ -28,8 +44,12 @@ claude "${args[@]}" "$@"
 # user lands in a shell instead of the session vanishing.
 if [ "${AIDA_KEEP_SHELL:-0}" = "1" ]; then
     echo
-    echo "Claude exited. 'aida-claude' starts a new session, 'aida-claude --continue' resumes the last one."
-    echo "Detach with Ctrl-b d — the container keeps running."
+    if [ -n "${AIDA_SESSION_ID:-}" ]; then
+        echo "Claude exited. 'aida-claude --resume $AIDA_SESSION_ID' resumes this session."
+    else
+        echo "Claude exited. 'aida-claude --continue' resumes the last session."
+    fi
+    echo "Exit this shell to close the session, or detach with Ctrl-b d."
     export AIDA_KEEP_SHELL=0
     exec bash -l
 fi

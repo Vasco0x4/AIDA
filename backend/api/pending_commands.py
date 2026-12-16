@@ -24,20 +24,14 @@ from services.container_service import ContainerService
 from schemas.command import HttpRequestRequest
 from websocket.manager import manager
 from websocket.events import create_event, EventType
-from config import settings as app_settings
 
 router = APIRouter(prefix="/pending-commands", tags=["pending-commands"])
 settings_router = APIRouter(prefix="/command-settings", tags=["command-settings"])
 
 # Default settings.
-# Localhost deployments default to "closed" because every command runs on the
-# user's real host — we want all-hands approval out of the box. Container
-# deployments keep the legacy "open" default since the pentest container is
-# sandboxed.
-def _default_execution_mode() -> str:
-    return "closed" if app_settings.DEPLOYMENT_MODE == "localhost" else "open"
-
-DEFAULT_EXECUTION_MODE = _default_execution_mode()
+# "open": commands run in the sandboxed pentest container, so they need no
+# approval until the user picks "filter" or "closed".
+DEFAULT_EXECUTION_MODE = "open"
 DEFAULT_FILTER_KEYWORDS = ["rm", "delete", "drop", "truncate", "sudo", "chmod", "chown", "mkfs", "dd", "format"]
 DEFAULT_TIMEOUT_SECONDS = 30  # 30 seconds
 DEFAULT_HTTP_METHOD_RULES = {}  # All methods inherit global mode by default
@@ -64,7 +58,7 @@ def get_command_settings(db: Session) -> dict:
     ).first()
 
     return {
-        "execution_mode": mode_setting.value if mode_setting else _default_execution_mode(),
+        "execution_mode": mode_setting.value if mode_setting else DEFAULT_EXECUTION_MODE,
         "filter_keywords": json.loads(keywords_setting.value) if keywords_setting else DEFAULT_FILTER_KEYWORDS,
         "timeout_seconds": int(timeout_setting.value) if timeout_setting else DEFAULT_TIMEOUT_SECONDS,
         "http_method_rules": json.loads(http_method_rules_setting.value) if http_method_rules_setting else DEFAULT_HTTP_METHOD_RULES,
@@ -148,7 +142,7 @@ async def get_settings(db: Session = Depends(get_db)):
     except Exception:
         # Return defaults if database error
         return CommandSettingsResponse(
-            execution_mode=_default_execution_mode(),
+            execution_mode=DEFAULT_EXECUTION_MODE,
             filter_keywords=DEFAULT_FILTER_KEYWORDS,
             timeout_seconds=DEFAULT_TIMEOUT_SECONDS
         )
@@ -382,7 +376,7 @@ async def approve_command(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Command is already {pending_cmd.status}"
         )
-    
+
     # Execute the command — route based on command_type
     container_service = ContainerService()
     try:
@@ -510,6 +504,8 @@ async def reject_command(
     
     await db.commit()
     await db.refresh(pending_cmd)
+
+    # A web agent's Bash command: the agent gets the refusal and its reason.
     
     # Broadcast rejection to assessment-specific connections
     await manager.broadcast({
@@ -564,7 +560,9 @@ async def delete_pending_command(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Pending command {command_id} not found"
         )
-    
+
+    # Deleting a web agent's waiting command refuses it.
+
     db.delete(cmd)
     db.commit()
     

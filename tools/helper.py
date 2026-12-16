@@ -4,7 +4,8 @@ AIDA Host Helper — small local HTTP helper running on the host (not Docker).
 
 Provides three actions to the AIDA frontend:
   POST /open    {path}                    → open a folder in the host file explorer
-  POST /launch  {assessment_name, mode}   → open a terminal running, for mode
+  POST /launch  {assessment_name, mode,   → open a terminal running, for mode
+                 session_id?}
                                             "agent": aida run <name> (Claude Code
                                             in the assessment's container), for
                                             "cli" (default): aida --assessment <name>
@@ -12,15 +13,23 @@ Provides three actions to the AIDA frontend:
 
 Security model
 --------------
-The helper binds to 127.0.0.1 only, so the network attack surface is limited
-to processes on the same machine. The realistic threats are:
+The helper binds to 127.0.0.1 only, but that doesn't keep containers out:
+OrbStack and Docker Desktop forward host.docker.internal to this machine's
+loopback, and the agent and pentest containers run commands chosen by an
+LLM. The realistic threats are:
 
-  1. A malicious website loaded in the user's browser making cross-origin
+  1. A process in one of those containers calling the helper directly. It
+     can send any Origin header it likes.
+  2. A malicious website loaded in the user's browser making cross-origin
      requests to localhost:9876.
-  2. Crafted input that breaks out of shell quoting or path validation.
+  3. Crafted input that breaks out of shell quoting or path validation.
 
 Defenses applied:
 
+  - A secret token on /open and /launch (X-AIDA-Helper-Token): start.sh
+    generates AIDA_HELPER_TOKEN in backend/.env, the helper reads it there,
+    and the UI gets it from the backend once signed in. The containers don't
+    have it.
   - Strict Origin allowlist — every request must carry an Origin header
     pointing at the AIDA frontend (https://localhost:31337 or the Vite dev
     server on port 5173). Browsers always send accurate Origin headers
@@ -40,6 +49,7 @@ Defenses applied:
     a real error to the frontend instead of being silently swallowed.
   - /status returns only {"ok": true} — no OS, no terminal binary name.
 """
+import hmac
 import http.server
 import json
 import os
@@ -70,8 +80,29 @@ ALLOWED_ORIGINS = {
     "http://127.0.0.1:5173",
 }
 
+TOKEN_HEADER = "X-AIDA-Helper-Token"
+
+
+def load_token() -> str:
+    """AIDA_HELPER_TOKEN, from the environment or backend/.env (start.sh)."""
+    token = os.environ.get("AIDA_HELPER_TOKEN", "")
+    if not token:
+        try:
+            for line in (AIDA_ROOT / "backend" / ".env").read_text().splitlines():
+                if line.startswith("AIDA_HELPER_TOKEN="):
+                    token = line.split("=", 1)[1].strip().strip("'\"")
+        except OSError:
+            pass
+    return token if len(token) >= 32 else ""
+
+
+TOKEN = load_token()
+
 # Conservative — matches assessment names that the backend already accepts.
 ASSESSMENT_NAME_RE = re.compile(r"^[A-Za-z0-9 _\-.]{1,128}$")
+
+# A web console session to continue in the terminal (`aida run --session`).
+SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
 
 # What /launch can run, by mode: argv after the `aida` command.
 LAUNCH_MODES = {
@@ -101,16 +132,20 @@ def _path_under_allowed_root(path: Path) -> bool:
     return False
 
 
-def build_launch_command(assessment_name: str, mode: str) -> Optional[str]:
+def build_launch_command(assessment_name: str, mode: str,
+                         session_id: Optional[str] = None) -> Optional[str]:
     """Shell command the new terminal runs, or None if `aida` is missing.
 
-    Callers validate ``assessment_name`` (ASSESSMENT_NAME_RE) and ``mode``
-    (LAUNCH_MODES) first; every argument is shlex-quoted on top of that.
+    Callers validate ``assessment_name`` (ASSESSMENT_NAME_RE), ``mode``
+    (LAUNCH_MODES) and ``session_id`` (SESSION_ID_RE, agent mode only) first;
+    every argument is shlex-quoted on top of that.
     """
     aida = AIDA_ROOT / "aida"
     if not aida.exists():
         return None
     argv = [str(aida), *LAUNCH_MODES[mode](assessment_name)]
+    if session_id and mode == "agent":
+        argv += ["--session", session_id]
     return f"cd {shlex.quote(str(AIDA_ROOT))} && " + " ".join(shlex.quote(a) for a in argv)
 
 
@@ -126,7 +161,7 @@ class HelperHandler(http.server.BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Headers", f"Content-Type, {TOKEN_HEADER}")
 
     def send_json(self, status, data, origin=None):
         self.send_response(status)
@@ -143,6 +178,16 @@ class HelperHandler(http.server.BaseHTTPRequestHandler):
             except json.JSONDecodeError:
                 return {}
         return {}
+
+    def _drain(self):
+        # Read the (small) body of a refused request first, so the client
+        # reads the error instead of a connection reset.
+        try:
+            length = int(self.headers.get("Content-Length", 0) or 0)
+        except ValueError:
+            return
+        if 0 < length <= 65536:
+            self.rfile.read(length)
 
     # ---------- routing ----------
 
@@ -164,12 +209,19 @@ class HelperHandler(http.server.BaseHTTPRequestHandler):
         # Every state-changing endpoint requires a valid Origin
         origin = _origin_ok(self.headers)
         if not origin:
-            # Drain the (small) body first, so the client reads the 403
-            # instead of a connection reset.
-            length = int(self.headers.get("Content-Length", 0) or 0)
-            if 0 < length <= 65536:
-                self.rfile.read(length)
+            self._drain()
             self.send_json(HTTPStatus.FORBIDDEN, {"error": "Origin not allowed"})
+            return
+        if not TOKEN:
+            self._drain()
+            self.send_json(HTTPStatus.SERVICE_UNAVAILABLE,
+                           {"error": "The helper has no token: run aida start"}, origin=origin)
+            return
+        given = self.headers.get(TOKEN_HEADER, "")
+        if not hmac.compare_digest(given.encode(), TOKEN.encode()):
+            self._drain()
+            self.send_json(HTTPStatus.FORBIDDEN, {"error": "Missing or wrong helper token"},
+                           origin=origin)
             return
 
         if self.path.startswith("/open"):
@@ -247,8 +299,17 @@ class HelperHandler(http.server.BaseHTTPRequestHandler):
                 origin=origin,
             )
             return
+        session_id = body.get("session_id")
+        if session_id is not None and (mode != "agent" or not isinstance(session_id, str)
+                                       or not SESSION_ID_RE.fullmatch(session_id)):
+            self.send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "Invalid session_id (agent mode only; letters, digits and dashes)"},
+                origin=origin,
+            )
+            return
 
-        full_cmd = build_launch_command(assessment_name, mode)
+        full_cmd = build_launch_command(assessment_name, mode, session_id)
         if full_cmd is None:
             self.send_json(HTTPStatus.NOT_FOUND, {"error": "aida command not found"}, origin=origin)
             return
@@ -310,6 +371,8 @@ class HelperHandler(http.server.BaseHTTPRequestHandler):
 def main():
     print(f"🛠  AIDA Host Helper on http://127.0.0.1:{PORT}")
     print(f"   Allowed origins: {', '.join(sorted(ALLOWED_ORIGINS))}")
+    if not TOKEN:
+        print("   ! No AIDA_HELPER_TOKEN in backend/.env: /open and /launch are refused (run aida start)")
     with http.server.HTTPServer(("127.0.0.1", PORT), HelperHandler) as server:
         try:
             server.serve_forever()

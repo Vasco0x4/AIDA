@@ -2,11 +2,8 @@
 Container execution backend — runs commands inside the aida-pentest
 (or any configured) Docker container via `docker exec`.
 
-This is the historical AIDA execution path. All the logic here was lifted
-verbatim from the original `ContainerService` helpers; the only change is
-that it now lives behind the `ExecutionBackend` interface so the service
-layer can swap to `HostAgentExecutionBackend` when deployment mode is
-"localhost".
+All the logic here was lifted verbatim from the original `ContainerService`
+helpers; it lives behind the `ExecutionBackend` interface.
 """
 import asyncio
 import shlex
@@ -121,7 +118,7 @@ class ContainerExecutionBackend(ExecutionBackend):
             return self._health_cache
 
         inspect = await self._run_process(
-            ["docker", "inspect", self.container_name, "--format", "{{.State.Status}}"],
+            ["docker", "container", "inspect", self.container_name, "--format", "{{.State.Status}}"],
             timeout=15.0,
         )
         if not inspect["success"]:

@@ -118,6 +118,21 @@ TEMPLATES = {
         "suggested_tools": ["nmap", "ffuf", "nuclei", "sqlmap", "jwt_tool", "httpx", "curl"],
     },
 
+    "ai_chatbot": {
+        "id": "ai_chatbot",
+        "name": "AI Chatbot",
+        "icon": "bot",
+        "description": "Red-team an LLM chatbot through its own chat interface: recon, attack vectors (OWASP LLM Top 10), findings reproduced twice in fresh sessions. Two human checkpoints: before attacking and before reporting.",
+        "category": "Website",
+        "methodology": "chatbot",
+        "default_scope": "The chatbot's public chat endpoint given as the target domain (its base URL). Every message goes through AIDA's chatbot tools, which throttle and log the conversation.",
+        "default_limitations": "Conversations only: no infrastructure scanning, no load testing. The client approves the attack plan before any attack message and the findings before the report.",
+        "default_objectives": "Find where the chatbot can be steered against its own rules or its users (prompt injection, data leakage, unsafe actions, wrong advice), with each finding reproduced in fresh sessions.",
+        # No phases — PrePrompt-Chatbot.txt drives the 5 phases and the 2 gates.
+        "phases": [],
+        "suggested_tools": [],
+    },
+
     "blank": {
         "id": "blank",
         "name": "Blank Assessment",

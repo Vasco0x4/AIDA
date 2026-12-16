@@ -1,12 +1,45 @@
 import axios from 'axios';
+import api from './api';
 
 /**
  * Client for the AIDA host helper (tools/helper.py).
  * The helper is a small local HTTP service running on the host (not Docker)
  * that performs actions the browser cannot: opening folders in the file
  * explorer and launching aida.py in a new terminal window.
+ *
+ * /open and /launch need the helper's token (X-AIDA-Helper-Token), which the
+ * backend gives to signed-in users: the containers can reach the helper too,
+ * and set any Origin header.
  */
 const HELPER_URL = 'http://localhost:9876';
+const TOKEN_HEADER = 'X-AIDA-Helper-Token';
+
+let helperToken = null;
+
+const getHelperToken = async (refresh = false) => {
+    if (!helperToken || refresh) {
+        const { data } = await api.get('/system/host-helper');
+        helperToken = data.token;
+    }
+    return helperToken;
+};
+
+/**
+ * POST to the helper with its token. A 403 means the token changed (AIDA
+ * restarted with a new backend/.env): fetch it again once.
+ */
+const postToHelper = async (path, body, timeout) => {
+    const send = async (refresh) => axios.post(`${HELPER_URL}${path}`, body, {
+        timeout,
+        headers: { [TOKEN_HEADER]: await getHelperToken(refresh) },
+    });
+    try {
+        return await send(false);
+    } catch (error) {
+        if (error.response?.status !== 403) throw error;
+        return send(true);
+    }
+};
 
 /**
  * Open a folder in the host's file explorer (Finder, Explorer, xdg-open).
@@ -17,13 +50,11 @@ const HELPER_URL = 'http://localhost:9876';
  */
 export const openFolderOnHost = async (path) => {
     try {
-        const response = await axios.post(`${HELPER_URL}/open`, { path }, {
-            timeout: 3000,
-        });
+        const response = await postToHelper('/open', { path }, 3000);
         return response.data;
     } catch (error) {
         if (error.code === 'ECONNREFUSED' || error.code === 'ERR_NETWORK') {
-            throw new Error('Host helper not running. Start it with: python3 tools/helper.py');
+            throw new Error('The AIDA helper is not running: run `aida restart` on the AIDA machine.');
         }
         throw error;
     }
@@ -81,16 +112,10 @@ export const launchCommand = (assessmentName, mode = 'agent') => (
  * @returns {Promise<{success: boolean, error?: string}>}
  */
 export const launchAidaOnHost = async (assessmentName, mode = 'cli') => {
-    const response = await axios.post(
-        `${HELPER_URL}/launch`,
-        { assessment_name: assessmentName, mode },
-        { timeout: 5000 },
-    );
+    const body = { assessment_name: assessmentName, mode };
+    const response = await postToHelper('/launch', body, 5000);
     return response.data;
 };
-
-/** Open a terminal running `aida run "<assessment>"` (sandboxed agent). */
-export const launchAgentOnHost = (assessmentName) => launchAidaOnHost(assessmentName, 'agent');
 
 // Backward-compat alias — old code still imports under the previous name
 export const isFolderOpenerAvailable = isHostHelperAvailable;
@@ -99,7 +124,6 @@ export default {
     openFolderOnHost,
     isHostHelperAvailable,
     launchAidaOnHost,
-    launchAgentOnHost,
     canLaunchOnHost,
     launchCommand,
 };

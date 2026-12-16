@@ -16,6 +16,7 @@ from config import settings
 from schemas.system import SystemStatusResponse, SystemInfoResponse, BackendStatus, DatabaseStatus, ExegolStatus, PlatformSettingResponse, UpdateSettingRequest
 from services.container_service import ContainerService
 from models.platform_settings import PlatformSettings
+from api.context_documents import _DEFAULT_FILE_MB, _DEFAULT_ZIP_MB
 
 router = APIRouter(prefix="/system", tags=["system"])
 
@@ -107,6 +108,23 @@ async def get_system_status(db: Session = Depends(get_db)):
     )
 
 
+@router.get("/host-helper")
+async def get_host_helper_token(response: fastapi.Response):
+    """The token the host helper (tools/helper.py) asks for on /open and /launch.
+
+    Signed-in users only (the router's dependency). The helper only listens
+    on this machine's loopback, but the agent and pentest containers reach
+    that too (host.docker.internal on OrbStack and Docker Desktop), and they
+    can send any Origin header: the token is what they don't have.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    token = settings.AIDA_HELPER_TOKEN or ""
+    if len(token) < 32:
+        raise fastapi.HTTPException(status_code=503,
+                                    detail="The host helper has no token: run aida start")
+    return {"token": token}
+
+
 @router.get("/info", response_model=SystemInfoResponse)
 async def get_system_info():
     """
@@ -172,13 +190,13 @@ async def get_platform_setting(key: str, db: Session = Depends(get_db)):
         if key == "max_context_file_size":
             return PlatformSettingResponse(
                 key=key,
-                value=str(settings.MAX_CONTEXT_FILE_SIZE // (1024 * 1024)),
+                value=str(_DEFAULT_FILE_MB),
                 description="Maximum size (MB) for a single file uploaded to /context"
             )
         if key == "max_source_zip_size":
             return PlatformSettingResponse(
                 key=key,
-                value=str(settings.MAX_SOURCE_ZIP_SIZE // (1024 * 1024)),
+                value=str(_DEFAULT_ZIP_MB),
                 description="Maximum size (MB) for a source-code ZIP uploaded to /source"
             )
         if key == "mcp_http_enabled":

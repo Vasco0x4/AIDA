@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, Link, useLocation } from 'react-router-dom';
 import { Target, Server, Shield, ArrowLeft, Eye, TrendingUp, Filter, FolderOpen, RefreshCw, Download, Send, Plus, ChevronDown } from '../components/icons';
 import apiClient from '../services/api';
 import workspaceService from '../services/workspaceService';
@@ -12,7 +12,7 @@ import CredentialsManager from '../components/assessment/CredentialsManager';
 import ContextDocumentsPanel from '../components/assessment/ContextDocumentsPanel';
 import AttackTimeline from '../components/assessment/AttackTimeline';
 import SendReportModal from '../components/assessment/SendReportModal';
-import LaunchAgentMenu from '../components/assessment/LaunchAgentMenu';
+import OpenInTerminalButton from '../components/assessment/OpenInTerminalButton';
 
 import ChangeContainerModal from '../components/workspace/ChangeContainerModal';
 import MethodologyReport from '../components/assessment/MethodologyReport';
@@ -70,6 +70,19 @@ const AssessmentDetail = () => {
 
   // WebSocket connection for real-time updates
   const { subscribe } = useWebSocket(id);
+  const location = useLocation();
+
+  // Links like #card-12 or #command-history (search) land
+  // once the data is there.
+  useEffect(() => {
+    if (loading || !location.hash) return undefined;
+    const target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+    if (!target) return undefined;
+    target.scrollIntoView({ block: 'center' });
+    target.classList.add('ring-2', 'ring-primary-400', 'rounded-md');
+    const t = setTimeout(() => target.classList.remove('ring-2', 'ring-primary-400', 'rounded-md'), 2000);
+    return () => clearTimeout(t);
+  }, [loading, location.hash]);
 
   useEffect(() => {
     loadAssessment();
@@ -367,7 +380,7 @@ const AssessmentDetail = () => {
   return (
     <div className="max-w-7xl mx-auto p-6 space-y-4">
       {/* Header compact */}
-      <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-700 pb-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 dark:border-neutral-700 pb-4">
         <div className="flex items-center gap-3">
           <Link
             to="/assessments"
@@ -410,7 +423,7 @@ const AssessmentDetail = () => {
             </div>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <button
             onClick={() => setShowImportModal(true)}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-neutral-700 dark:text-neutral-300 bg-neutral-50 dark:bg-neutral-700/50 border border-neutral-200 dark:border-neutral-600 hover:bg-neutral-100 dark:hover:bg-neutral-700 hover:border-neutral-300 dark:hover:border-neutral-500 rounded-md transition-colors"
@@ -419,7 +432,7 @@ const AssessmentDetail = () => {
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
             </svg>
-            <span>Import</span>
+            <span className="hidden lg:inline">Import</span>
           </button>
           <button
             onClick={handleOpenWorkspace}
@@ -430,12 +443,12 @@ const AssessmentDetail = () => {
             {openingWorkspace ? (
               <>
                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                <span>Opening...</span>
+                <span className="hidden lg:inline">Opening...</span>
               </>
             ) : (
               <>
                 <FolderOpen className="w-3.5 h-3.5" />
-                <span>Workspace</span>
+                <span className="hidden lg:inline">Workspace</span>
               </>
             )}
           </button>
@@ -450,12 +463,12 @@ const AssessmentDetail = () => {
               {exportingPdf ? (
                 <>
                   <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                  <span>Generating...</span>
+                  <span className="hidden lg:inline">Generating...</span>
                 </>
               ) : (
                 <>
                   <Download className="w-3.5 h-3.5" />
-                  <span>PDF</span>
+                  <span className="hidden lg:inline">PDF</span>
                 </>
               )}
             </button>
@@ -500,9 +513,13 @@ const AssessmentDetail = () => {
             title="Send report via Telegram, Slack, or Email"
           >
             <Send className="w-3.5 h-3.5" />
-            <span>Send</span>
+            <span className="hidden lg:inline">Send</span>
           </button>
-          <LaunchAgentMenu assessmentName={assessment.name} />
+          <OpenInTerminalButton
+            assessmentName={assessment.name}
+            containerName={assessment.container_name}
+            onChangeContainer={() => setShowChangeContainerModal(true)}
+          />
         </div>
       </div>
 
@@ -888,7 +905,7 @@ const AssessmentDetail = () => {
       <MethodologyReport assessmentId={parseInt(id)} />
 
       {/* Command History - Version compacte et navigable */}
-      <div className="bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg">
+      <div id="command-history" className="bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg scroll-mt-20">
         <div className="px-4 py-3 border-b border-neutral-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-900">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-gray-800 dark:text-neutral-100">Command History</h2>

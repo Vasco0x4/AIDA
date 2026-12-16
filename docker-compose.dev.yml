@@ -34,6 +34,11 @@ services:
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:5173"]
 
+  runner:
+    image: aida-runner:dev
+    build:
+      context: ./runner
+
   # No HTTPS front door in dev: the UI is Vite on port 5173.
   caddy:
     profiles: ["prod"]

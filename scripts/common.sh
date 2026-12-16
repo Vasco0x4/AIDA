@@ -7,6 +7,10 @@ AIDA_STATE_DIR="$AIDA_ROOT/.aida"
 # Web UI port: AIDA_PORT if set, else the one remembered by the last
 # `AIDA_PORT=... aida start`, else 31337.
 AIDA_PORT="${AIDA_PORT:-$(cat "$AIDA_STATE_DIR/port" 2>/dev/null || echo 31337)}"
+# Address the web UI listens on, remembered the same way: 0.0.0.0 (the
+# network) unless started with AIDA_BIND=127.0.0.1.
+AIDA_BIND="${AIDA_BIND:-$(cat "$AIDA_STATE_DIR/bind" 2>/dev/null || echo 0.0.0.0)}"
+export AIDA_BIND
 AIDA_SETUP_CODE_FILE="$AIDA_STATE_DIR/setup-code"
 AIDA_BACKEND_URL="http://127.0.0.1:8000"
 
@@ -70,11 +74,79 @@ detect_compose() {
         die "Docker Compose v2 is missing." \
             "Docker Desktop and OrbStack include it. On Linux: sudo apt install docker-compose-plugin (or your distro's equivalent)."
     fi
-    COMPOSE=("${COMPOSE_BIN[@]}" --project-directory "$AIDA_ROOT" -f "$AIDA_ROOT/docker-compose.yml")
+    COMPOSE=("${COMPOSE_BIN[@]}" -p aida --project-directory "$AIDA_ROOT" -f "$AIDA_ROOT/docker-compose.yml")
 }
 
 # Runs docker compose on the main stack: compose ps, compose logs, ...
 compose() { "${COMPOSE[@]}" "$@"; }
+
+# ---------------------------------------------------------------------------
+# backend/.env
+# ---------------------------------------------------------------------------
+
+# Prints the value of KEY in an env file (the last one wins, as in docker
+# compose), without surrounding quotes. Usage: env_value KEY FILE
+env_value() {
+    local key=$1 file=$2 line value=""
+    [[ -f "$file" ]] || return 0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ "$line" == "$key="* ]] && value=${line#*=}
+    done < "$file"
+    if [[ ${#value} -ge 2 && "${value:0:1}" == "${value: -1}" && ( "${value:0:1}" == '"' || "${value:0:1}" == "'" ) ]]; then
+        value=${value:1:${#value}-2}
+    fi
+    printf '%s' "$value"
+}
+
+# Sets KEY=VALUE in an env file: on its first line (later ones are dropped),
+# or appended. The file stays 0600. Usage: set_env_value KEY VALUE FILE
+set_env_value() {
+    local tmp
+    tmp=$(mktemp "$3.XXXXXX") || return 1
+    chmod 600 "$tmp"
+    # Through the environment, not awk -v: that would expand backslashes.
+    if ! K="$1" V="$2" awk '
+        index($0, ENVIRON["K"] "=") == 1 { if (!done) print ENVIRON["K"] "=" ENVIRON["V"]; done = 1; next }
+        { print }
+        END { if (!done) print ENVIRON["K"] "=" ENVIRON["V"] }
+    ' "$3" > "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    mv "$tmp" "$3"
+}
+
+# Gives the database user the password of the env file. Postgres only
+# listens on its Unix socket, where the official image trusts local
+# connections: the old password isn't needed, so this also fixes the
+# databases still on the old published default ("aida"). Idempotent.
+# Usage: sync_postgres_password <postgres container> <env file>
+sync_postgres_password() {
+    local container=$1 file=$2 user password q="'" dq='"'
+    user=$(env_value POSTGRES_USER "$file")
+    user=${user:-aida}
+    password=$(env_value POSTGRES_PASSWORD "$file")
+    [[ -n "$password" ]] || return 1
+    wait_until 60 docker exec "$container" pg_isready -q -U "$user" || return 1
+    # The password goes on psql's stdin (not in a command line), and nothing
+    # is printed: an error would echo the statement. log_min_error_statement
+    # keeps it out of the server's log as well.
+    {
+        printf '%s\n' 'SET log_min_error_statement = panic;' '\set ON_ERROR_STOP 1'
+        printf 'ALTER ROLE "%s" WITH PASSWORD '"'"'%s'"'"';\n' \
+            "${user//$dq/$dq$dq}" "${password//$q/$q$q}"
+    } | docker exec -i "$container" psql -X -q -U "$user" -d postgres >/dev/null 2>&1
+}
+
+# Postgres creates its user and database from POSTGRES_USER / POSTGRES_DB
+# (docker-compose.yml): the backend's, from backend/.env, not the defaults.
+export_postgres_names() {
+    local value
+    value=$(env_value POSTGRES_USER "$AIDA_ROOT/backend/.env"); [[ -n "$value" ]] && export POSTGRES_USER="$value"
+    value=$(env_value POSTGRES_DB "$AIDA_ROOT/backend/.env"); [[ -n "$value" ]] && export POSTGRES_DB="$value"
+    return 0
+}
+export_postgres_names
 
 container_state() {
     docker inspect -f '{{.State.Status}}' "$1" 2>/dev/null || true
@@ -89,8 +161,12 @@ container_health() {
 port_owner() {
     local port=$1 proc=""
     if command -v lsof >/dev/null 2>&1; then
-        proc=$(lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null | awk 'NR==2 {print $1}')
-    elif command -v ss >/dev/null 2>&1; then
+        # Only a real lsof's table (BusyBox's ignores the filters and lists
+        # every open file: its PID 1 was taken for a program name).
+        proc=$(lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null \
+            | awk 'NR==1 && $1 != "COMMAND" {exit} NR==2 {print $1}')
+    fi
+    if [[ -z "$proc" ]] && command -v ss >/dev/null 2>&1; then
         proc=$(ss -tlnpH "sport = :$port" 2>/dev/null | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | head -1)
     fi
     if [[ -n "$proc" ]] && ! echo "$proc" | grep -qiE 'orbstack|com\.docke|docker|vpnkit|rootlessk'; then
@@ -141,7 +217,7 @@ print_urls() {
     local ip
     ip=$(lan_ip)
     echo "  Web UI     ${BOLD}https://localhost:${AIDA_PORT}${NC}"
-    if [[ -n "$ip" && "${AIDA_BIND:-0.0.0.0}" == "0.0.0.0" ]]; then
+    if [[ -n "$ip" && "$AIDA_BIND" == "0.0.0.0" ]]; then
         echo "  Network    https://${ip}:${AIDA_PORT}"
     fi
 }

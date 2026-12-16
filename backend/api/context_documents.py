@@ -6,7 +6,6 @@ import io
 import os
 import re
 import shlex
-import tempfile
 import zipfile
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status
 from sqlalchemy.orm import Session
@@ -15,6 +14,7 @@ from database import get_db
 from models import Assessment
 from models.platform_settings import PlatformSettings
 from config import settings
+from utils.container_files import write_file_in_container
 from utils.logger import get_logger
 from utils.tree_generator import generate_workspace_tree, get_context_files_list
 from services.container_service import ContainerService
@@ -177,40 +177,26 @@ async def upload_context_document(
         safe_filename = _sanitize_filename(file.filename)
         container_name, context_path = await _get_context_path(assessment_id, db)
 
-        temp_file_path = f"/tmp/{safe_filename}"
-        with open(temp_file_path, "wb") as f:
-            f.write(content)
+        container_service = ContainerService()
+        container_service.current_container = container_name
+        await container_service.execute_container_command(f"mkdir -p {context_path}")
 
         try:
-            container_service = ContainerService()
-            container_service.current_container = container_name
-            await container_service.execute_container_command(f"mkdir -p {context_path}")
+            await write_file_in_container(container_name, content,
+                                          f"{context_path}/{safe_filename}")
+        except RuntimeError as exc:
+            raise HTTPException(status_code=500,
+                                detail=f"Failed to copy file to container: {exc}")
 
-            process = await asyncio.create_subprocess_exec(
-                "docker", "cp", temp_file_path, f"{container_name}:{context_path}/{safe_filename}",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
-            )
-            stdout, stderr = await process.communicate()
-
-            if process.returncode != 0:
-                raise HTTPException(
-                    status_code=500,
-                    detail=f"Failed to copy file to container: {stderr.decode('utf-8', errors='replace')}"
-                )
-
-            logger.info("Context document uploaded", assessment_id=assessment_id, filename=safe_filename, size=file_size)
-            return {
-                "success": True,
-                "routed_to": "context",
-                "filename": safe_filename,
-                "size": file_size,
-                "size_human": f"{file_size/1024:.2f}KB" if file_size < 1024*1024 else f"{file_size/1024/1024:.2f}MB",
-                "path": f"{context_path}/{safe_filename}"
-            }
-        finally:
-            if os.path.exists(temp_file_path):
-                os.remove(temp_file_path)
+        logger.info("Context document uploaded", assessment_id=assessment_id, filename=safe_filename, size=file_size)
+        return {
+            "success": True,
+            "routed_to": "context",
+            "filename": safe_filename,
+            "size": file_size,
+            "size_human": f"{file_size/1024:.2f}KB" if file_size < 1024*1024 else f"{file_size/1024/1024:.2f}MB",
+            "path": f"{context_path}/{safe_filename}"
+        }
 
     except HTTPException:
         raise
@@ -243,21 +229,13 @@ async def _extract_source_zip(assessment_id: int, filename: str, content: bytes,
     if rc == 0:
         raise HTTPException(status_code=409, detail=f"'{dir_name}' already exists in /source. Delete it first.")
 
-    tmp_path = None
     try:
-        with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
-            tmp.write(content)
-            tmp_path = tmp.name
-
         await _docker_exec_ctx(container_name, ["mkdir", "-p", container_source_dir], timeout=10)
 
-        proc = await asyncio.create_subprocess_exec(
-            "docker", "cp", tmp_path, f"{container_name}:{container_zip}",
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-        )
-        _, err = await asyncio.wait_for(proc.communicate(), timeout=120)
-        if proc.returncode != 0:
-            raise HTTPException(status_code=500, detail=f"docker cp failed: {err.decode(errors='replace').strip()}")
+        try:
+            await write_file_in_container(container_name, content, container_zip)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=500, detail=f"Could not copy the ZIP: {exc}")
 
         # Extract
         rc_uz, _, _ = await _docker_exec_ctx(container_name, ["which", "unzip"], timeout=5)
@@ -303,9 +281,6 @@ async def _extract_source_zip(assessment_id: int, filename: str, content: bytes,
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
-    finally:
-        if tmp_path and os.path.exists(tmp_path):
-            os.unlink(tmp_path)
 
 
 

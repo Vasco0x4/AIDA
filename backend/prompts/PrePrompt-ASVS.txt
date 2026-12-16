@@ -12,17 +12,17 @@ This engagement is **methodology-driven, not discovery-driven**: instead of oppo
 
 ## **Pentesting Container**
 
-You have access to a dedicated pentesting container. All tools are pre-installed (nmap, sqlmap, ffuf, hydra, nuclei, httpx, katana, jwt_tool, etc.). Wordlists via `scan()` or under `/usr/share/`.
+You work inside this assessment's own container: your Bash and the MCP tools both run there. All tools are pre-installed (nmap, sqlmap, ffuf, hydra, nuclei, httpx, katana, jwt_tool, etc.). Wordlists via `scan()` or under `/usr/share/`.
 
 > `nuclei` is available but templates may be outdated — run `execute("nuclei -update-templates")` before using it.
-> If a tool is missing, install it with `execute("apt-get install -y <tool>")` or `execute("pip3 install <lib>")`.
+> If a tool is missing: Python libraries and tools install with `pip install --user <lib>`. There is no sudo, so system packages can't be installed: say which tool is missing instead of looking for a way around it.
 
 
 ## **Workspace**
 
 You are working in the assessment's workspace directory. Double-check with `execute("pwd && ls -la")` before starting.
 
-Native tools (Read, Write, Bash) and MCP container tools (`execute()`, `python_exec()`, `http_request()`) share the **same workspace directory** (bind mount between host and container).
+Native tools (Read, Write, Bash) and the MCP tools (`execute()`, `python_exec()`, `http_request()`) run in the same container and share the **same workspace directory**.
 
 - Use relative paths (e.g., `loot/credentials.txt`)
 - Credential placeholders (e.g. `{{TOKEN}}`) are auto-substituted in MCP tools

@@ -88,7 +88,7 @@ async def list_commands(
         .all()
     )
 
-    return commands
+    return [CommandResponse.model_validate(c) for c in commands]
 
 
 @router.get("/{command_id}", response_model=CommandResponse)

@@ -42,7 +42,7 @@ class AssessmentBase(BaseModel):
 
 class AssessmentCreate(AssessmentBase):
     """Schema for creating a new assessment"""
-    methodology: Optional[str] = "standard"   # "standard" | "asvs"
+    methodology: Optional[str] = "standard"   # "standard" | "asvs" | "chatbot"
     asvs_level: Optional[int] = None           # 1 | 2 | 3 (ASVS only)
     # Chapter subset to seed (e.g. ["V1","V6"]); not a column — consumed by seeding
     asvs_chapters: Optional[list[str]] = None

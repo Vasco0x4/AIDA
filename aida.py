@@ -5,6 +5,7 @@ AI-Driven Security Assessment - Intelligent wrapper for Claude Code, Codex CLI, 
 """
 import os
 import re
+import shlex
 import sys
 import json
 import subprocess
@@ -40,10 +41,14 @@ def ensure_cli_dependencies():
     if not VENV_DIR.exists():
         print(f"📦 Creating virtual environment at {VENV_DIR}...", file=sys.stderr)
         try:
-            subprocess.run([sys.executable, "-m", "venv", str(VENV_DIR)], check=True, capture_output=True)
+            subprocess.run([sys.executable, "-m", "venv", str(VENV_DIR)],
+                           check=True, capture_output=True, text=True)
         except subprocess.CalledProcessError as e:
-            print(f"❌ Failed to create venv: {e}", file=sys.stderr)
-            print("💡 Install dependencies manually: pip install -r requirements.txt", file=sys.stderr)
+            print("❌ Failed to create the virtual environment.", file=sys.stderr)
+            if e.stderr:
+                print(e.stderr.rstrip(), file=sys.stderr)
+            print(f"💡 Create it yourself, then re-run:\n"
+                  f"   {sys.executable} -m venv {VENV_DIR}", file=sys.stderr)
             sys.exit(1)
         
         # Update python_bin to use new venv
@@ -54,14 +59,19 @@ def ensure_cli_dependencies():
         print(f"📥 Installing from {REQUIREMENTS_FILE.name}...", file=sys.stderr)
         try:
             subprocess.run(
-                [python_bin, "-m", "pip", "install", "--quiet", "-r", str(REQUIREMENTS_FILE)],
+                [python_bin, "-m", "pip", "install", "-r", str(REQUIREMENTS_FILE)],
                 check=True,
-                capture_output=True
+                capture_output=True,
+                text=True,
             )
             print("✅ Dependencies installed successfully", file=sys.stderr)
         except subprocess.CalledProcessError as e:
-            print(f"❌ Failed to install dependencies: {e}", file=sys.stderr)
-            print("💡 Try manually: pip install click httpx rich", file=sys.stderr)
+            print("❌ Failed to install the CLI dependencies (click, httpx, rich).", file=sys.stderr)
+            for stream in (e.stdout, e.stderr):   # pip's real reason is in here
+                if stream:
+                    print(stream.rstrip(), file=sys.stderr)
+            print(f"\n💡 Install them yourself, then re-run:\n"
+                  f"   {python_bin} -m pip install -r {REQUIREMENTS_FILE}", file=sys.stderr)
             sys.exit(1)
     
     # If we installed in venv, we need to re-execute with that Python
@@ -88,8 +98,9 @@ console = Console()
 # Configuration
 AIDA_ROOT = Path(__file__).parent.absolute()
 AIDA_CONFIG_DIR = AIDA_ROOT / ".aida"
-PREPROMPT_FILE = AIDA_ROOT / "Docs" / "PrePrompt.txt"
-PREPROMPT_ASVS_FILE = AIDA_ROOT / "Docs" / "PrePrompt-ASVS.txt"
+# In the backend's build context: the backend also builds the agents' prompt.
+PREPROMPT_FILE = AIDA_ROOT / "backend" / "prompts" / "PrePrompt.txt"
+PREPROMPT_ASVS_FILE = AIDA_ROOT / "backend" / "prompts" / "PrePrompt-ASVS.txt"
 MCP_SERVER_PATH = AIDA_ROOT / "backend" / "mcp" / "aida_mcp_server.py"
 MCP_CONFIG_FILE = AIDA_CONFIG_DIR / "mcp-config.json"
 SESSION_FILE = AIDA_CONFIG_DIR / "session"
@@ -412,7 +423,7 @@ def _validate_token(backend_url: str, token: str) -> bool:
         return r.status_code == 200
     except httpx.ConnectError:
         console.print("[red]✗ Cannot reach backend — is it running?[/red]\n")
-        console.print("  → [cyan]docker-compose up -d[/cyan]\n")
+        console.print("  → [cyan]aida start[/cyan]\n")
         sys.exit(1)
 
 
@@ -439,7 +450,7 @@ def _do_login(backend_url: str) -> str:
             sys.exit(1)
     except httpx.ConnectError:
         console.print("[red]✗ Cannot reach backend — is it running?[/red]\n")
-        console.print("  → [cyan]docker-compose up -d[/cyan]\n")
+        console.print("  → [cyan]aida start[/cyan]\n")
         sys.exit(1)
 
 
@@ -458,6 +469,49 @@ def _fetch_api_key(backend_url: str, session_token: str) -> Optional[str]:
     return None
 
 
+def _local_trust_token() -> Optional[str]:
+    """Mint an API token straight from the backend container, no password.
+
+    Whoever can `docker exec` into aida_backend can already read the database
+    and reset any password (Docs/RESET_PASSWORD.md), so asking them for a
+    password adds friction, not security — and it was asked again in the
+    terminal that "Open in terminal" opens, right after signing in on the web.
+    The token is for the first active admin (agent sessions need an admin).
+    Returns None when AIDA runs on another machine (no such container here):
+    then the usual login applies. AIDA_NO_LOCAL_AUTH=1 turns this off.
+    """
+    if os.getenv("AIDA_NO_LOCAL_AUTH"):
+        return None
+    script = (
+        "from database import SessionLocal\n"
+        "from models.user import User\n"
+        "from auth import create_api_token\n"
+        "db = SessionLocal()\n"
+        "u = (db.query(User).filter(User.role == 'admin', User.is_active.is_(True))\n"
+        "     .order_by(User.id).first())\n"
+        "print('TOKEN|%s|%s' % (u.username, create_api_token(u.id, u.username)) if u else 'NO_ADMIN')\n"
+    )
+    container = os.getenv("AIDA_BACKEND_CONTAINER", "aida_backend")
+    try:
+        result = subprocess.run(["docker", "exec", "-i", container, "python", "-"],
+                                input=script, capture_output=True, text=True, timeout=30)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    for line in result.stdout.splitlines():
+        if line.startswith("TOKEN|"):
+            _, username, token = line.split("|", 2)
+            console.print(f"[green]✓[/green] Signed in as [cyan]{username}[/cyan] "
+                          "[dim](AIDA runs on this machine: no password needed)[/dim]")
+            return token.strip()
+        if line.strip() == "NO_ADMIN":
+            console.print("[yellow]⚠ No admin account yet — create it in the web UI first "
+                          "(the setup code: [cyan]aida status[/cyan]).[/yellow]\n")
+            sys.exit(1)
+    return None
+
+
 def authenticate(backend_url: str) -> str:
     """Return a valid token for backend API calls.
 
@@ -465,7 +519,8 @@ def authenticate(backend_url: str) -> str:
       1. AIDA_TOKEN env var (CI / scripting)
       2. .aida/api-key  — long-lived (1 year), never prompts once set
       3. .aida/session  — 24h token from a previous login
-      4. Interactive login → issues api-key stored in .aida/api-key
+      4. AIDA runs on this machine → token minted locally, no password
+      5. Interactive login → issues api-key stored in .aida/api-key
     """
     # 1. Env var override (CI / scripting)
     token = os.getenv("AIDA_TOKEN")
@@ -492,7 +547,13 @@ def authenticate(backend_url: str) -> str:
     if token:
         SESSION_FILE.unlink(missing_ok=True)
 
-    # 4. Interactive login — first time or after key revocation
+    # 4. AIDA runs on this machine: no password (see _local_trust_token)
+    api_key = _local_trust_token()
+    if api_key and _validate_token(backend_url, api_key):
+        _write_file_token(API_KEY_FILE, api_key)
+        return api_key
+
+    # 5. Interactive login — AIDA runs elsewhere, or AIDA_NO_LOCAL_AUTH is set
     session_token = _do_login(backend_url)
     api_key = _fetch_api_key(backend_url, session_token)
     if api_key:
@@ -596,9 +657,9 @@ def resolve_workspace(assessment_name: str, backend_url: str, token: str = "") -
             # Backend is not reachable at all — don't retry, fail fast
             console.print("\n[red]✗ Failed to connect to AIDA backend[/red]\n")
             console.print("[yellow]Troubleshooting:[/yellow]")
-            console.print("  1. Check: [cyan]docker-compose ps[/cyan]")
-            console.print("  2. Start: [cyan]docker-compose up -d[/cyan]")
-            console.print("  3. Test:  [cyan]curl http://localhost:8000/health[/cyan]\n")
+            console.print("  1. Check: [cyan]aida status[/cyan]")
+            console.print("  2. Start: [cyan]aida start[/cyan]")
+            console.print("  3. Still failing: [cyan]aida doctor[/cyan]\n")
             sys.exit(1)
 
         except (httpx.ReadError, httpx.WriteError, httpx.PoolTimeout, httpx.ConnectTimeout, httpx.ReadTimeout) as e:
@@ -609,25 +670,27 @@ def resolve_workspace(assessment_name: str, backend_url: str, token: str = "") -
             else:
                 console.print(f"\n[red]✗ Backend connection failed after {max_retries} attempts: {e}[/red]\n")
                 console.print("[yellow]Troubleshooting:[/yellow]")
-                console.print("  1. Check: [cyan]docker-compose ps[/cyan]")
-                console.print("  2. Restart backend: [cyan]docker-compose restart backend[/cyan]")
-                console.print("  3. Check logs: [cyan]docker-compose logs backend --tail=50[/cyan]\n")
+                console.print("  1. Check: [cyan]aida status[/cyan]")
+                console.print("  2. Restart: [cyan]aida restart[/cyan]")
+                console.print("  3. Check logs: [cyan]aida logs backend[/cyan]\n")
                 sys.exit(1)
 
     return None
+
+
+def _web_url(path: str = "") -> str:
+    """The web UI on this machine (start.sh writes .aida/port for a custom port)."""
+    port_file = AIDA_ROOT / ".aida" / "port"
+    port = os.getenv("AIDA_PORT") or (port_file.read_text().strip() if port_file.exists() else "31337")
+    return f"https://localhost:{port}{path}"
 
 
 def show_assessment_not_found(assessment_name: str, backend_url: str):
     """Display detailed error when assessment workspace cannot be resolved"""
     console.print(f"\n[red]✗ Cannot load assessment '{assessment_name}'[/red]\n")
 
-    container_pref = CONTAINER_PREFS_FILE.read_text().strip() if CONTAINER_PREFS_FILE.exists() else "aida-pentest"
-
-    if container_pref == "exegol" and not check_exegol_installed():
-        console.print("[yellow]⚠ No Exegol container detected on this system[/yellow]\n")
-        console.print("[bold]Start an Exegol container before using AIDA:[/bold]")
-        console.print("  [cyan]exegol start <name>[/cyan]\n")
-
+    console.print("  Check the name: it is the assessment's name in the web UI (quote it if it has spaces).")
+    console.print(f"  No assessment yet? Create one there first:\n  → [cyan]{_web_url()}[/cyan]\n")
     sys.exit(1)
 
 
@@ -656,7 +719,7 @@ def show_cli_not_found():
 @click.option("-a", "--assessment", help="Load specific assessment")
 @click.option("-m", "--model", default=None, help="Model to use (optional, uses CLI default if not specified)")
 @click.option("--permission-mode", default=None, help=f"Permission mode for Claude Code: auto, default, dontAsk, acceptEdits, bypassPermissions, plan (default: {DEFAULT_PERMISSION})")
-@click.option("--preprompt", type=click.Path(exists=False), help="Path to custom preprompt file (default: Docs/PrePrompt.txt)")
+@click.option("--preprompt", type=click.Path(exists=False), help="Path to custom preprompt file (default: backend/prompts/PrePrompt.txt)")
 @click.option("--base-url", help="Custom API base URL (Claude Code only)")
 @click.option("--api-key", help="API authentication token (Claude Code only)")
 @click.option("--no-mcp", is_flag=True, help="Disable MCP server")
@@ -780,7 +843,7 @@ def main(assessment, model, permission_mode, preprompt, base_url, api_key, no_mc
         except httpx.ConnectError:
             console.print("[red]✗ Failed to connect to AIDA backend[/red]")
             console.print("\nStart the backend:")
-            console.print("  → [cyan]docker-compose up -d[/cyan]\n")
+            console.print("  → [cyan]aida start[/cyan]\n")
             sys.exit(1)
         except (httpx.ReadError, httpx.WriteError, httpx.PoolTimeout, httpx.ConnectTimeout, httpx.ReadTimeout) as e:
             console.print(f"[red]✗ Backend connection dropped: {e}[/red]")
@@ -1261,55 +1324,32 @@ Before using assessment-scoped AIDA MCP tools, call `load_assessment(name="{asse
 # =============================================================================
 # Agent containers — `aida run <assessment>`
 # =============================================================================
-# One container per assessment, built from agent/Dockerfile (aida-pentest
-# tools + Claude Code). Claude runs *inside* it, in a tmux session, so its
-# Bash/Edit tools and the AIDA execute() tool share the same sandbox. The
-# container sits on its own bridge network; the backend is attached to that
-# network so the agent can reach the HTTP MCP endpoint, but agents can't
-# reach each other, postgres or the docker proxy. Each container gets an MCP
-# key bound to its assessment, so agents run side by side, each seeing only
-# its own assessment. It also gets its own Claude config volume, and runs as
-# a non-root user without sudo, holding no capability but NET_RAW.
+# One container per assessment, made by aida-runner from its frozen template
+# (the backend's POST /api/assessments/{id}/agent/container): the
+# aida-pentest tools, Claude Code and aida-agentd, as a non-root user without
+# sudo holding no capability but NET_RAW, on its own network, with its own
+# Claude volume and an MCP key bound to its assessment. `aida run` asks the
+# backend for it: it no longer creates containers nor mints keys.
+#
+# The web console and the terminal share the assessment's session (same
+# Claude volume), one at a time. `aida run` takes it (POST .../agent/session/
+# terminal: the web agent lets go and the backend hands out a gateway token),
+# starts Claude in a tmux session, and gives the session back to the web when
+# that tmux session ends (DELETE .../agent/session/terminal). Detaching
+# (Ctrl-b d) keeps it in the terminal; the console's Take back stops it.
 
-# Published for amd64 and arm64 by .github/workflows/docker-publish.yml;
-# built locally from agent/Dockerfile only if it can't be downloaded.
+# The image aida-runner uses (same setting in docker-compose.yml). Published
+# for amd64 and arm64; built here from agent/Dockerfile when it can't be
+# downloaded (fork, offline) or with --rebuild.
 AGENT_IMAGE = os.getenv(
     "AIDA_AGENT_IMAGE", f"vasco0x4/aida-agent:{os.getenv('AIDA_VERSION') or 'latest'}"
 )
 AGENT_BUILD_DIR = AIDA_ROOT / "agent"
-AGENT_KEYS_DIR = AIDA_CONFIG_DIR / "agents"
 # Must match the backend's AGENT_CONTAINER_PREFIX (same env var name there).
 AGENT_CONTAINER_PREFIX = os.getenv("AGENT_CONTAINER_PREFIX", "aida-agent-")
-AGENT_NETWORK_PREFIX = f"{AGENT_CONTAINER_PREFIX}net-"
-# Claude Code's config dir (login, settings, conversations) is a volume per
-# assessment, so one agent can't read another's credentials or plant hooks
-# that would run in another assessment's container.
-AGENT_CLAUDE_VOLUME_PREFIX = f"{AGENT_CONTAINER_PREFIX}claude-"
-# Resource limits per agent container (an empty value removes one), so a
-# runaway scan or a fork bomb in one assessment can't take the machine down.
-AGENT_MEMORY = os.getenv("AIDA_AGENT_MEMORY", "4g")
-AGENT_CPUS = os.getenv("AIDA_AGENT_CPUS", "2")
-AGENT_PIDS_LIMIT = os.getenv("AIDA_AGENT_PIDS_LIMIT", "2048")
-# Version of the container isolation, also set as the aida.sandbox label by
-# agent/Dockerfile. Bump both when the settings in ensure_agent_container
-# change, so `aida run` notices images and containers made for older ones.
-AGENT_SANDBOX_VERSION = "2"
-AGENT_TMUX_SESSION = "aida"
 AGENT_USER = "aida"
+AGENT_HOME = f"/home/{AGENT_USER}/.aida"
 BACKEND_CONTAINER = os.getenv("AIDA_BACKEND_CONTAINER", "aida_backend")
-# Hostname the agent uses for the backend (underscores are not valid in
-# hostnames, so we add a network alias instead of using the container name).
-BACKEND_AGENT_ALIAS = "aida-backend"
-DEPLOYMENT_MODE_FILE = AIDA_CONFIG_DIR / "deployment-mode"
-
-# Host env vars forwarded to Claude inside the container (at exec time, so
-# they are never stored in the container config).
-AGENT_FORWARDED_ENV = (
-    "ANTHROPIC_API_KEY",
-    "CLAUDE_CODE_OAUTH_TOKEN",
-    "ANTHROPIC_BASE_URL",
-    "ANTHROPIC_AUTH_TOKEN",
-)
 
 AGENT_COMMANDS = ("run", "shell", "stop", "rm", "ps")
 
@@ -1339,54 +1379,14 @@ def _container_state(name: str) -> Optional[str]:
     return result.stdout.strip() if result.returncode == 0 else None
 
 
-def _label(obj: str, key: str) -> str:
-    """A label of an image or container ("" when it doesn't have it)."""
-    out = _docker("inspect", "-f", f'{{{{index .Config.Labels "{key}"}}}}', obj,
-                  check=False).stdout.strip()
-    return "" if out.startswith("<no value>") else out
-
-
 def _check_agent_prerequisites() -> None:
     if not _docker_ok("info"):
         console.print("[red]✗ Docker daemon is not reachable — start Docker first[/red]\n")
         sys.exit(1)
-    mode = _read_file_token(DEPLOYMENT_MODE_FILE)
-    if mode == "localhost":
-        console.print(
-            "[red]✗ Agent containers need container mode.[/red] "
-            "This install runs in localhost mode — restart with [cyan]./start.sh --container[/cyan]\n"
-        )
-        sys.exit(1)
     if _container_state(BACKEND_CONTAINER) != "running":
         console.print(f"[red]✗ Backend container '{BACKEND_CONTAINER}' is not running[/red]")
-        console.print("  → [cyan]./start.sh[/cyan]\n")
+        console.print("  → [cyan]aida start[/cyan]\n")
         sys.exit(1)
-
-
-def _host_ids() -> Optional[tuple]:
-    """UID/GID the agent user needs, or None when any will do.
-
-    On Linux, bind-mounted files keep their numeric owner: the agent user
-    must have your UID/GID so workspace files stay yours. Docker Desktop /
-    OrbStack on macOS remap ownership, so the image's user is fine there.
-    """
-    if sys.platform.startswith("linux") and os.getuid() != 0:
-        return (str(os.getuid()), str(os.getgid()))
-    return None
-
-
-def _image_ids(image: str) -> tuple:
-    """UID/GID of the agent user in ``image`` (labels set by agent/Dockerfile)."""
-    result = _docker("image", "inspect", "-f",
-                     '{{index .Config.Labels "aida.uid"}} {{index .Config.Labels "aida.gid"}}',
-                     image, check=False)
-    ids = tuple(result.stdout.split())
-    if len(ids) == 2 and "<no" not in result.stdout:
-        return ids
-    # Built before the labels existed: ask the image.
-    uid = _docker("run", "--rm", "--entrypoint", "id", image, "-u", check=False).stdout.strip()
-    gid = _docker("run", "--rm", "--entrypoint", "id", image, "-g", check=False).stdout.strip()
-    return (uid, gid)
 
 
 def build_agent_image() -> None:
@@ -1394,263 +1394,96 @@ def build_agent_image() -> None:
     console.print(f"[bold]Building {AGENT_IMAGE} from agent/Dockerfile[/bold] "
                   "[dim](takes a few minutes)[/dim]\n")
     build_args = []
-    ids = _host_ids()
-    if ids:
-        build_args += ["--build-arg", f"AIDA_UID={ids[0]}", "--build-arg", f"AIDA_GID={ids[1]}"]
-    result = subprocess.run(
-        ["docker", "build", "-t", AGENT_IMAGE, *build_args, str(AGENT_BUILD_DIR)]
-    )
+    # On Linux, bind-mounted workspace files keep their numeric owner: build
+    # the agent user with your ids (Docker Desktop / OrbStack remap them).
+    if sys.platform.startswith("linux") and os.getuid() != 0:
+        build_args += ["--build-arg", f"AIDA_UID={os.getuid()}", "--build-arg", f"AIDA_GID={os.getgid()}"]
+    result = subprocess.run(["docker", "build", "-t", AGENT_IMAGE, *build_args, str(AGENT_BUILD_DIR)])
     if result.returncode != 0:
         console.print(f"\n[red]✗ Failed to build {AGENT_IMAGE}[/red]\n")
         sys.exit(1)
     console.print()
 
 
-def pull_agent_image() -> bool:
-    """Download AGENT_IMAGE (published for amd64 and arm64)."""
-    console.print(f"[bold]Downloading {AGENT_IMAGE}[/bold] "
-                  "[dim](first run; shares most layers with aida-pentest)[/dim]\n")
-    ok = subprocess.run(["docker", "pull", AGENT_IMAGE]).returncode == 0
-    console.print()
-    return ok
+class AgentApiError(Exception):
+    def __init__(self, status: int, code: Optional[str], message: str, detail: dict):
+        super().__init__(message)
+        self.status, self.code, self.message, self.detail = status, code, message, detail
 
 
-def _image_for_host_user(image: str) -> str:
-    """Return ``image``, or a thin local layer on it that remaps the agent
-    user to your UID/GID (Linux users whose ids aren't 1000:1000)."""
-    ids = _host_ids()
-    if ids is None or _image_ids(image) == ids:
-        return image
-    base_id = _docker("image", "inspect", "-f", "{{.Id}}", image).stdout.strip()
-    local = f"aida-agent:uid{ids[0]}-gid{ids[1]}"
-    current_base = _docker("image", "inspect", "-f", '{{index .Config.Labels "aida.base"}}',
-                           local, check=False).stdout.strip()
-    if current_base == base_id:
-        return local
-
-    uid, gid = ids
-    console.print(f"[dim]Adapting {image} to your user (uid {uid}, gid {gid})…[/dim]")
-    dockerfile = f"""FROM {image}
-USER root
-RUN set -e; \\
-    if getent group {gid} >/dev/null; then usermod -g {gid} aida; \\
-    else groupmod -g {gid} "$(id -gn aida)"; fi; \\
-    usermod -u {uid} aida; \\
-    chown -R {uid}:{gid} /home/aida /workspace
-USER aida
-LABEL aida.uid="{uid}" aida.gid="{gid}" aida.base="{base_id}"
-"""
-    result = subprocess.run(["docker", "build", "-q", "-t", local, "-"],
-                            input=dockerfile, text=True, capture_output=True)
-    if result.returncode != 0:
-        console.print(f"[red]✗ Failed to adapt {image} to your user:[/red] {result.stderr.strip()}")
-        console.print(f"  → build it with your ids instead: [cyan]aida run <assessment> --rebuild[/cyan]\n")
+def _agent_api(method: str, backend_url: str, token: str, path: str, body: Optional[dict] = None,
+               params: Optional[dict] = None, timeout: float = 30.0) -> dict:
+    """Call the backend's agent routes; raise AgentApiError with the contract's code."""
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            r = client.request(method, f"{backend_url}{path}", json=body, params=params,
+                               headers={"Authorization": f"Bearer {token}"})
+    except httpx.ConnectError:
+        console.print("[red]✗ Cannot reach the AIDA backend — is it running?[/red]  → [cyan]aida status[/cyan]\n")
         sys.exit(1)
-    return local
-
-
-def ensure_agent_image(rebuild: bool = False, pull: bool = False) -> str:
-    """Make sure the agent image is here and return the image to run.
-
-    Downloads the published image (fast), and only builds agent/Dockerfile
-    when that fails (offline, fork without published images...) or on
-    --rebuild. --pull downloads it again to get a newer Claude Code.
-    """
-    pulled = False
-    if rebuild:
-        build_agent_image()
-    elif pull or not _docker_ok("image", "inspect", AGENT_IMAGE):
-        have_one = _docker_ok("image", "inspect", AGENT_IMAGE)
-        pulled = pull_agent_image()
-        if not pulled:
-            if have_one:
-                console.print(f"[yellow]⚠ Could not download {AGENT_IMAGE} — "
-                              "using the one already here.[/yellow]\n")
-            else:
-                console.print(f"[yellow]⚠ Could not download {AGENT_IMAGE} — "
-                              "building it from agent/Dockerfile instead.[/yellow]\n")
-                build_agent_image()
-    if _label(AGENT_IMAGE, "aida.sandbox") != AGENT_SANDBOX_VERSION:
-        # Made for an older `aida run` (sudo, nmap needing NET_ADMIN): it
-        # can't run with the current container settings.
-        console.print(f"[yellow]⚠ {AGENT_IMAGE} was made for an older version of aida — "
-                      "getting a current one.[/yellow]\n")
-        if (pulled or not pull_agent_image()
-                or _label(AGENT_IMAGE, "aida.sandbox") != AGENT_SANDBOX_VERSION):
-            build_agent_image()
-    return _image_for_host_user(AGENT_IMAGE)
-
-
-def ensure_agent_key(backend_url: str, token: str, assessment_id: int, assessment_name: str) -> str:
-    """Return this assessment's agent-scoped MCP key, minting one if needed.
-
-    The key is bound to the assessment: the agent can't see any other one.
-    The plaintext key is only shown once by the backend, so it is cached in
-    .aida/agents/<id>.key (chmod 600) and re-validated against the key list.
-    Older agent keys of this assessment (or unbound ones from before keys
-    were bound) are revoked when a new one is minted.
-    """
-    key_file = AGENT_KEYS_DIR / f"{assessment_id}.key"
-    headers = {"Authorization": f"Bearer {token}"}
-
-    def usable(k: dict) -> bool:
-        return (k["scope"] == "agent" and not k["revoked_at"]
-                and k.get("assessment_id") == assessment_id)
-
-    with httpx.Client(timeout=10.0) as client:
-        r = client.get(f"{backend_url}/api-keys", headers=headers)
-        keys = r.json() if r.status_code == 200 else []
-        cached = _read_file_token(key_file)
-        if cached and any(cached.startswith(k["key_prefix"]) and usable(k) for k in keys):
-            return cached
-
-        r = client.post(
-            f"{backend_url}/api-keys",
-            headers=headers,
-            json={"name": f"agent: {assessment_name}"[:100], "scope": "agent",
-                  "assessment_id": assessment_id},
-        )
-        if r.status_code != 201:
-            console.print(f"[red]✗ Could not create an agent API key ({r.status_code}): {r.text}[/red]\n")
-            sys.exit(1)
-        new_key = r.json()
-
-        # This container only ever uses the newest key: retire the others.
-        for k in keys:
-            if k["scope"] != "agent" or k["revoked_at"]:
-                continue
-            stale_cached = cached is not None and cached.startswith(k["key_prefix"])
-            if k.get("assessment_id") == assessment_id or stale_cached:
-                client.delete(f"{backend_url}/api-keys/{k['id']}", headers=headers)
-
-    AGENT_KEYS_DIR.mkdir(parents=True, exist_ok=True)
-    _write_file_token(key_file, new_key["full_key"])
-    return new_key["full_key"]
-
-
-def ensure_agent_network(assessment_id: int) -> str:
-    """Create the assessment's bridge network and attach the backend to it."""
-    network = f"{AGENT_NETWORK_PREFIX}{assessment_id}"
-    if not _docker_ok("network", "inspect", network):
-        _docker("network", "create",
-                "--label", "aida.role=agent",
-                "--label", f"aida.assessment.id={assessment_id}",
-                network)
-
-    # The backend loses these attachments whenever it is recreated
-    # (./start.sh), so re-check on every run.
-    attached = _docker("network", "inspect", "-f",
-                       "{{range .Containers}}{{.Name}} {{end}}", network).stdout.split()
-    if BACKEND_CONTAINER not in attached:
-        _docker("network", "connect", "--alias", BACKEND_AGENT_ALIAS, network, BACKEND_CONTAINER)
-    return network
-
-
-def ensure_agent_claude_volume(assessment_id: int) -> str:
-    """Create the assessment's own Claude config volume and return its name."""
-    volume = f"{AGENT_CLAUDE_VOLUME_PREFIX}{assessment_id}"
-    if not _docker_ok("volume", "inspect", volume):
-        _docker("volume", "create",
-                "--label", "aida.role=agent",
-                "--label", f"aida.assessment.id={assessment_id}",
-                volume)
-    return volume
-
-
-def _agent_limits() -> list:
-    """docker run flags for the resource limits of an agent container."""
-    args = []
-    if AGENT_MEMORY:
-        args += ["--memory", AGENT_MEMORY]
-    if AGENT_CPUS:
-        cpus = AGENT_CPUS
-        # Docker refuses more CPUs than the machine (or Docker's VM) has.
-        ncpu = _docker("info", "-f", "{{.NCPU}}", check=False).stdout.strip()
+    except httpx.TimeoutException:
+        raise AgentApiError(0, "timeout", "the backend did not answer in time", {})
+    if r.status_code >= 400:
         try:
-            if float(cpus) > int(ncpu):
-                cpus = ncpu
+            detail = r.json().get("detail")
         except ValueError:
-            pass  # docker reports a bad AIDA_AGENT_CPUS itself
-        args += ["--cpus", cpus]
-    if AGENT_PIDS_LIMIT:
-        args += ["--pids-limit", AGENT_PIDS_LIMIT]
-    return args
+            detail = r.text
+        if isinstance(detail, dict):
+            raise AgentApiError(r.status_code, detail.get("code"), str(detail.get("message") or detail),
+                                detail)
+        raise AgentApiError(r.status_code, None, str(detail or r.reason_phrase), {})
+    return r.json() if r.content else {}
 
 
-def ensure_agent_container(
-    assessment_id: int, assessment_name: str, host_path: str, container_path: str,
-    network: str, image: str, recreate: bool = False,
-) -> str:
-    """Create/start the assessment's agent container and return its name."""
-    name = f"{AGENT_CONTAINER_PREFIX}{assessment_id}"
-    state = _container_state(name)
-
-    if state and recreate:
-        _docker("rm", "-f", name)
-        state = None
-
-    if state is None:
-        # Pre-create the host dir so Docker doesn't create it as root.
-        Path(host_path).mkdir(parents=True, exist_ok=True)
-        claude_volume = ensure_agent_claude_volume(assessment_id)
-        _docker(
-            "run", "-d",
-            "--name", name,
-            "--hostname", f"aida-{assessment_id}",
-            "--network", network,
-            "--init",
-            # Raw sockets only (nmap SYN/OS scans, ping). The image has no
-            # sudo or setuid binary, so this is all any process in the
-            # container can ever hold, root included. No no-new-privileges:
-            # it would also disable nmap's file capability (agent/Dockerfile).
-            "--cap-drop", "ALL",
-            "--cap-add", "NET_RAW",
-            *_agent_limits(),
-            "--label", "aida.role=agent",
-            "--label", f"aida.assessment.id={assessment_id}",
-            "--label", f"aida.assessment.name={assessment_name}",
-            "--label", f"aida.sandbox={AGENT_SANDBOX_VERSION}",
-            # Same path as in the shared pentest container, so the
-            # workspace_path stored on the assessment is valid in both.
-            "-v", f"{host_path}:{container_path}",
-            "-v", f"{claude_volume}:/home/{AGENT_USER}/.claude",
-            "-w", container_path,
-            image,
-        )
-        console.print(f"[green]✓[/green] Container [cyan]{name}[/cyan] created")
+def _agent_api_failure(exc: AgentApiError, assessment_name: str) -> None:
+    """Explain a failed agent call and exit."""
+    run = f'aida run "{assessment_name}"'
+    if exc.code == "container_outdated":
+        reasons = exc.detail.get("reasons") or [exc.message]
+        console.print(f"[red]✗ The agent container can't be used as is:[/red] {'; '.join(reasons)}")
+        console.print("  It was made by an older `aida run`, or its AIDA key was revoked. Replace it with")
+        console.print(f"  → [cyan]{run} --recreate[/cyan]  [dim](the workspace and Claude's conversations "
+                      "are kept; tools installed in the container are lost)[/dim]\n")
+    elif exc.code == "container_unavailable":
+        console.print(f"[red]✗ The agent container is not available:[/red] {exc.message}")
+        if exc.detail.get("reason") in ("unreachable", "unauthorized", "not_configured"):
+            console.print("  aida-runner creates the agent containers → [cyan]aida status[/cyan], "
+                          "then [cyan]aida restart[/cyan] if aida_runner is down")
+        console.print()
+    elif exc.code in ("llm_not_configured", "invalid_model"):
+        console.print(f"[red]✗ {exc.message}[/red]")
+        console.print(f"  Add your API key in Settings › AI, then run this again:\n"
+                      f"  → [cyan]{_web_url('/settings?tab=ai')}[/cyan]\n")
+    elif exc.status == 404 and not exc.code:
+        console.print("[red]✗ This AIDA backend has no agent session routes yet[/red]  → [cyan]aida update[/cyan]\n")
+    elif exc.status == 403:
+        console.print("[red]✗ Agent sessions need an admin account[/red]\n")
     else:
-        if state != "running":
-            _docker("start", name)
-            console.print(f"[green]✓[/green] Container [cyan]{name}[/cyan] started")
-        if _label(name, "aida.sandbox") != AGENT_SANDBOX_VERSION:
-            console.print("[yellow]⚠ This container was made by an older `aida run` (Claude login "
-                          "shared with other assessments, sudo, more privileges). --recreate "
-                          "switches to the current isolation: the workspace is kept, and you "
-                          "log in to Claude again.[/yellow]")
-        current = _docker("inspect", "-f", "{{.Image}}", name).stdout.strip()
-        latest = _docker("image", "inspect", "-f", "{{.Id}}", image).stdout.strip()
-        if current != latest:
-            console.print(f"[dim]A newer {image} is available — "
-                          "--recreate switches to it (tools installed in the container are lost)[/dim]")
-
-    # Workspace dirs created earlier by the root-run pentest container may
-    # not be writable by the agent user. Root in the agent container can't
-    # chown (it has no capabilities), so a one-off container does it.
-    if not _docker_ok("exec", "-u", AGENT_USER, name, "test", "-w", container_path):
-        own_image = _docker("inspect", "-f", "{{.Image}}", name).stdout.strip()
-        _docker("run", "--rm", "--network", "none", "--user", "root",
-                "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "DAC_READ_SEARCH",
-                "-v", f"{host_path}:{container_path}", "--entrypoint", "chown",
-                own_image, "-R", f"{AGENT_USER}:", container_path)
-    _docker("exec", "-u", AGENT_USER, name, "mkdir", "-p",
-            *[f"{container_path}/{d}" for d in ("recon", "exploits", "loot", "notes", "scripts", "context")])
-    return name
+        console.print(f"[red]✗ {exc.message}[/red]" + (f" [dim]({exc.status})[/dim]" if exc.status else "") + "\n")
+    sys.exit(1)
 
 
 def _write_agent_file(container: str, path: str, content: str) -> None:
-    """Write a private file into the container (never via the bind mount)."""
+    """Write a private file into the container (on stdin, never in a command line)."""
     _docker("exec", "-i", "-u", AGENT_USER, container, "sh", "-c",
             f'umask 077 && mkdir -p "$(dirname {path})" && cat > {path}', input=content)
+
+
+def _env_file(env: dict) -> str:
+    """KEY='value' lines that aida-claude sources (values quoted for sh)."""
+    return "".join(f"{key}={shlex.quote(str(value))}\n" for key, value in env.items()
+                   if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(key)))
+
+
+def _tmux_sessions(container: str) -> set:
+    """The tmux sessions running in the container (one per agent session)."""
+    result = _docker("exec", "-u", AGENT_USER, container, "tmux", "list-sessions",
+                     "-F", "#{session_name}", check=False)
+    return set(result.stdout.split()) if result.returncode == 0 else set()
+
+
+def _tmux_alive(container: str, name: str) -> bool:
+    return _docker_ok("exec", "-u", AGENT_USER, container, "tmux", "has-session", "-t", f"={name}")
 
 
 def _agent_containers(fields: str) -> list:
@@ -1674,41 +1507,33 @@ def _find_agent_container(assessment: str) -> str:
         if assessment == aid or assessment.strip().lower() == aname.strip().lower():
             return name
     console.print(f"[red]✗ No agent container for '{assessment}'[/red] — start one with "
-                  f"[cyan]./aida run \"{assessment}\"[/cyan]\n")
+                  f"[cyan]aida run \"{assessment}\"[/cyan]\n")
     sys.exit(1)
 
 
-def build_agent_preprompt(preprompt: Optional[str], assessment: dict, container: str,
-                          backend_url: str, token: str) -> str:
-    """System prompt for Claude inside the agent container."""
+def fetch_agent_system_prompt(preprompt: Optional[str], assessment_id: int,
+                              backend_url: str, token: str) -> str:
+    """System prompt for Claude inside the agent container, built by the backend
+    (the same as the web console's sessions). --preprompt replaces its base."""
+    body = {}
     if preprompt:
         path = Path(preprompt).expanduser().resolve()
         if not path.is_file():
             console.print(f"[red]✗ Preprompt file not found: {path}[/red]\n")
             sys.exit(1)
-        content = path.read_text()
-    elif (fetch_assessment_methodology(assessment["assessment_id"], backend_url, token) == "asvs"
-          and PREPROMPT_ASVS_FILE.exists()):
-        content = PREPROMPT_ASVS_FILE.read_text()
-    else:
-        content = PREPROMPT_FILE.read_text()
-
-    name = assessment["assessment_name"]
-    return content + f"""
-
-## **Assessment Loaded**
-
-**{name}** (ID: {assessment["assessment_id"]}) - Container: {container}
-
-You are running inside this assessment's dedicated container. Your own Bash and file tools,
-and the AIDA `execute()` / `python_exec()` / `http_request()` tools, all run in this same
-sandbox. The workspace is `{assessment["container_path"]}` (your current directory).
-There is no sudo: install missing Python tools with `pip install --user` (their commands
-land in ~/.local/bin, already on PATH). System packages can't be installed: if a tool you
-need is missing, say so instead of looking for a way around it.
-The AIDA MCP server is bound to this assessment only (other assessments are not visible).
-Start by calling `load_assessment(name="{name}")` to read its scope, findings and history.
-"""
+        body["base_prompt"] = path.read_text()
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            r = client.post(f"{backend_url}/assessments/{assessment_id}/agent/system-prompt",
+                            headers={"Authorization": f"Bearer {token}"}, json=body)
+    except httpx.HTTPError as e:
+        console.print(f"[red]✗ Could not get the agent's system prompt from the backend: {e}[/red]\n")
+        sys.exit(1)
+    if r.status_code != 200:
+        console.print(f"[red]✗ Could not get the agent's system prompt ({r.status_code}): {r.text}[/red]")
+        console.print("  → is the backend up to date? [cyan]aida update[/cyan]\n")
+        sys.exit(1)
+    return r.json()["system_prompt"]
 
 
 @click.group()
@@ -1719,26 +1544,46 @@ def agent_cli():
 @agent_cli.command("run")
 @click.argument("assessment")
 @click.argument("prompt", nargs=-1)
-@click.option("-y", "--yes", is_flag=True,
-              help="Skip Claude permission prompts (Claude is sandboxed in the container)")
-@click.option("-m", "--model", default=None, help="Claude model to use")
-@click.option("--permission-mode", default=None, help="Claude Code permission mode")
+@click.option("--session", "session_opt", default=None, metavar="ID",
+              help="Open this session (its id, or the start of it) instead of choosing one")
+@click.option("--new", "new_session", is_flag=True, help="Start a new session")
+@click.option("--title", default=None, help="Name of the new session")
+@click.option("-m", "--model", default=None, help="Model to use (one the assessment allows)")
+@click.option("--context", "context_window", default=None, metavar="SIZE",
+              help="The model's context window for this launch: 1m, 200k, 400000... "
+                   "(default: Settings › AI, else detected from the model)")
+@click.option("--ask", is_flag=True,
+              help="Keep Claude's permission prompts (by default Claude runs without them: "
+                   "the container is its sandbox)")
+@click.option("--permission-mode", default=None, help="Claude Code permission mode (implies --ask)")
 @click.option("--preprompt", type=click.Path(), default=None, help="Custom preprompt file")
-@click.option("--continue", "resume", is_flag=True, help="Resume the last Claude conversation")
-@click.option("--new", "new_session", is_flag=True,
-              help="Restart the Claude session (container and files are kept)")
 @click.option("--recreate", is_flag=True,
-              help="Recreate the container (workspace and Claude login kept, tools installed in it are lost)")
+              help="Recreate the container (workspace and Claude conversations kept, tools installed in it are lost)")
 @click.option("--pull", is_flag=True,
-              help="Download the latest aida-agent image first (newer Claude Code)")
+              help="Download the latest aida-agent image first (then --recreate switches to it)")
 @click.option("--rebuild", is_flag=True,
               help="Build the aida-agent image from agent/Dockerfile instead of downloading it")
-def agent_run(assessment, prompt, yes, model, permission_mode, preprompt, resume,
-              new_session, recreate, pull, rebuild):
-    """Start (or re-attach to) Claude Code inside ASSESSMENT's own container."""
+@click.option("-y", "--yes", is_flag=True, hidden=True, help="No permission prompts (now the default)")
+@click.option("--continue", "resume", is_flag=True, hidden=True, help="Kept for old scripts")
+def agent_run(assessment, prompt, session_opt, new_session, title, model, context_window, ask,
+              permission_mode, preprompt, recreate, pull, rebuild, yes, resume):
+    """Run Claude Code for ASSESSMENT in its own container, in a tmux session.
+
+    Each session of the assessment has its own tmux session (aida-<id>):
+    several run side by side, and opening one never stops another. Without
+    --session or --new, choose one from the list. Ctrl-b d detaches (Claude
+    keeps running); `aida run` re-attaches.
+    """
     _check_agent_prerequisites()
+    if new_session and session_opt:
+        console.print("[red]✗ --new and --session don't go together.[/red]\n")
+        sys.exit(2)
     backend_url = os.getenv("BACKEND_API_URL", DEFAULT_BACKEND)
     token = authenticate(backend_url)
+    if rebuild:
+        build_agent_image()
+    elif pull and subprocess.run(["docker", "pull", AGENT_IMAGE]).returncode != 0:
+        console.print(f"[yellow]⚠ Could not download {AGENT_IMAGE} — keeping the one here.[/yellow]")
 
     info = resolve_workspace(assessment, backend_url, token)
     if not info or not info.get("success"):
@@ -1746,71 +1591,170 @@ def agent_run(assessment, prompt, yes, model, permission_mode, preprompt, resume
     assessment_id = info["assessment_id"]
     assessment_name = info["assessment_name"]
     container_path = info["container_path"]
-    # The shared container's mount tells us where the workspace lives on the
-    # host; fall back to the default layout if that container is gone.
-    host_path = info.get("host_path") or str(
-        Path.home() / ".aida" / "workspaces" / Path(container_path).name
-    )
-    host_path = translate_host_path(host_path)
+    base = f"/assessments/{assessment_id}/agent"
 
-    image = ensure_agent_image(rebuild=rebuild, pull=pull)
-    network = ensure_agent_network(assessment_id)
-    container = ensure_agent_container(
-        assessment_id, assessment_name, host_path, container_path, network, image, recreate
-    )
+    # 1. The container, made or started by aida-runner (which downloads the
+    #    image if needed; built here when that fails).
+    def ensure_container() -> dict:
+        return _agent_api("POST", backend_url, token, f"{base}/container",
+                          params={"recreate": "true"} if recreate else None, timeout=600.0)
+    try:
+        try:
+            c = ensure_container()
+        except AgentApiError as exc:
+            if rebuild or exc.detail.get("reason") not in ("image_unavailable", "image_not_conformant"):
+                raise
+            console.print(f"[yellow]⚠ {exc.message} — building it from agent/Dockerfile instead.[/yellow]\n")
+            build_agent_image()
+            c = ensure_container()
+    except AgentApiError as exc:
+        _agent_api_failure(exc, assessment_name)
+    container = c["name"]
+    if c.get("created"):
+        console.print(f"[green]✓[/green] Container [cyan]{container}[/cyan] "
+                      f"{'recreated' if recreate else 'created'}")
+    if c.get("update_available"):
+        console.print("[dim]A newer agent image is available — --recreate switches to it "
+                      "(tools installed in the container are lost)[/dim]")
 
-    session_running = _docker_ok("exec", "-u", AGENT_USER, container,
-                                 "tmux", "has-session", "-t", AGENT_TMUX_SESSION)
-    if session_running and new_session:
-        _docker("exec", "-u", AGENT_USER, container, "tmux", "kill-session", "-t", AGENT_TMUX_SESSION)
-        session_running = False
+    # 2. The session: the one asked for, a new one, or one chosen from the list.
+    running = _tmux_sessions(container)
+    sessions = _list_sessions(backend_url, token, base, assessment_name)
+    if new_session:
+        chosen = None
+    elif session_opt:
+        chosen = _match_session(session_opt, sessions)
+    else:
+        chosen = _choose_session(sessions, running, assessment_name)
 
-    if not session_running:
-        mcp_key = ensure_agent_key(backend_url, token, assessment_id, assessment_name)
-        mcp_config = {
-            "mcpServers": {
-                "aida-mcp": {
-                    "type": "http",
-                    "url": f"http://{BACKEND_AGENT_ALIAS}:8000/mcp",
-                    "headers": {"Authorization": f"Bearer {mcp_key}"},
-                }
-            }
-        }
-        home = f"/home/{AGENT_USER}/.aida"
-        _write_agent_file(container, f"{home}/mcp.json", json.dumps(mcp_config, indent=2))
-        _write_agent_file(container, f"{home}/system-prompt.md",
-                          build_agent_preprompt(preprompt, info, container, backend_url, token))
+    # 3. Already running in its tmux session: re-attach.
+    if chosen and chosen["tmux"] in running:
+        if model or context_window or ask or permission_mode or prompt or preprompt:
+            console.print("[yellow]⚠ This session is already running — options ignored. Quit Claude "
+                          "in it, then `aida run` again to change them.[/yellow]")
+        console.print(f"[dim]Re-attaching to {chosen['title'] or 'session'} "
+                      f"({chosen['id'][:8]}, {chosen['model'] or 'default model'})[/dim]")
+        _attach(container, chosen["tmux"], chosen["id"], backend_url, token, base, assessment_name)
+        return
 
-        env = {"AIDA_KEEP_SHELL": "1"}
-        if yes:
-            env["AIDA_SKIP_PERMISSIONS"] = "1"
-        if permission_mode:
-            env["AIDA_PERMISSION_MODE"] = permission_mode
-        if model or os.getenv("AIDA_MODEL"):
-            env["AIDA_MODEL"] = model or os.getenv("AIDA_MODEL")
-        for var in AGENT_FORWARDED_ENV:
-            if os.getenv(var):
-                env[var] = os.environ[var]
-        env_args = [arg for k, v in env.items() for arg in ("-e", f"{k}={v}")]
+    # 4. Start it: a gateway token, its files, then Claude in a new tmux session.
+    options = {k: v for k, v in (("model", model), ("context", context_window)) if v}
+    try:
+        if chosen:
+            opened = _agent_api("POST", backend_url, token, f"{base}/sessions/{chosen['id']}/terminal",
+                                body=options or None)
+        else:
+            opened = _agent_api("POST", backend_url, token, f"{base}/sessions",
+                                body={**options, **({"title": title} if title else {})})
+    except AgentApiError as exc:
+        _agent_api_failure(exc, assessment_name)
+    session_id, tmux_name = opened["session_id"], opened["tmux"]
+    if opened.get("previous_model"):
+        console.print(f"[yellow]⚠ Model changed: {opened['previous_model']} → {opened['model']} "
+                      "(the active provider in Settings › AI does not serve the old one)[/yellow]")
 
-        claude_args = (["--continue"] if resume else []) + list(prompt)
-        _docker("exec", "-u", AGENT_USER, "-w", container_path, container,
-                "tmux", "new-session", "-d", "-s", AGENT_TMUX_SESSION,
-                "-n", assessment_name[:30], *env_args,
-                "aida-claude", *claude_args)
-        console.print(f"[green]✓[/green] Claude started in [cyan]{container}[/cyan] "
-                      f"[dim]({'no permission prompts' if yes else 'permission prompts on'})[/dim]")
-    elif yes or model or permission_mode or resume or prompt:
-        console.print("[yellow]⚠ Claude is already running in this container — options ignored. "
-                      "Use --new to restart it.[/yellow]")
+    session_dir = f"{AGENT_HOME}/sessions/{session_id}"
+    system_prompt = (fetch_agent_system_prompt(preprompt, assessment_id, backend_url, token)
+                     if preprompt else opened["system_prompt"])
+    _write_agent_file(container, f"{session_dir}/system-prompt.md", system_prompt)
+    # The token goes through a private file, never through a command line.
+    _write_agent_file(container, f"{session_dir}/terminal.env", _env_file(opened["env"]))
+    # The workers the lead may launch (aida-claude passes them with --agents).
+    _write_agent_file(container, f"{session_dir}/agents.json", json.dumps(opened.get("agents") or {}))
 
+    env = {"AIDA_KEEP_SHELL": "1", "AIDA_SESSION_DIR": session_dir, "AIDA_SESSION_ID": session_id}
+    if permission_mode:
+        env["AIDA_PERMISSION_MODE"] = permission_mode
+    elif not ask:
+        env["AIDA_SKIP_PERMISSIONS"] = "1"
+    env_args = [arg for k, v in env.items() for arg in ("-e", f"{k}={v}")]
+    claude_args = ["--resume", session_id] if opened["resume"] else ["--session-id", session_id]
+    _docker("exec", "-u", AGENT_USER, "-w", container_path, container,
+            "tmux", "new-session", "-d", "-s", tmux_name, "-n", (opened.get("title") or "claude")[:30],
+            *env_args, "aida-claude", *claude_args, *prompt)
+    console.print(f"[green]✓[/green] Claude started in [cyan]{container}[/cyan] "
+                  f"[dim]({'resuming' if opened['resume'] else 'new'} session "
+                  f"{opened.get('title') or ''} {session_id[:8]}, {opened['model']}, "
+                  f"{_context_label(opened)}, "
+                  f"{'permission prompts on' if ask or permission_mode else 'no permission prompts'})[/dim]")
+    _attach(container, tmux_name, session_id, backend_url, token, base, assessment_name)
+
+
+def _context_label(opened: dict) -> str:
+    """'1M context', '128K context (detected)'..."""
+    tokens = opened.get("context_window")
+    if not tokens:
+        return "context window unknown"
+    size = (f"{tokens // 1_000_000}M" if tokens % 1_000_000 == 0
+            else f"{tokens // 1000}K" if tokens % 1000 == 0 else f"{tokens:,}")
+    return f"{size} context" + (" (detected)" if opened.get("context_source") in ("family", "default") else "")
+
+
+def _attach(container: str, tmux_name: str, session_id: str, backend_url: str, token: str,
+            base: str, assessment_name: str) -> None:
+    """Attach to the session's tmux; once it has ended, revoke its gateway token."""
     attach = ["docker", "exec", "-it", "-u", AGENT_USER, container,
-              "tmux", "attach-session", "-t", AGENT_TMUX_SESSION]
+              "tmux", "attach-session", "-t", f"={tmux_name}"]
     if not sys.stdin.isatty():
         console.print(f"Attach with: [cyan]{' '.join(attach)}[/cyan]\n")
         return
     console.print("[dim]Attaching… detach with Ctrl-b d (Claude keeps running)[/dim]\n")
-    os.execvp("docker", attach)
+    subprocess.call(attach)
+    if _tmux_alive(container, tmux_name):
+        console.print(f"\n[dim]Detached: Claude keeps running. `aida run \"{assessment_name}\" "
+                      f"--session {session_id[:8]}` re-attaches.[/dim]\n")
+        return
+    try:
+        _agent_api("DELETE", backend_url, token, f"{base}/sessions/{session_id}/terminal", timeout=30.0)
+    except AgentApiError as exc:
+        console.print(f"[yellow]⚠ Could not close the session: {exc.message}[/yellow]")
+    console.print(f"\n[green]✓[/green] Session {session_id[:8]} closed. `aida run \"{assessment_name}\" "
+                  f"--session {session_id[:8]}` resumes it.\n")
+
+
+def _list_sessions(backend_url: str, token: str, base: str, assessment_name: str) -> list:
+    try:
+        listed = _agent_api("GET", backend_url, token, f"{base}/sessions")
+    except AgentApiError as exc:
+        _agent_api_failure(exc, assessment_name)
+    return [s for s in listed.get("sessions") or [] if isinstance(s.get("id"), str)]
+
+
+def _match_session(wanted: str, sessions: list) -> dict:
+    """The session whose id is, or starts with, ``wanted``."""
+    exact = [s for s in sessions if s["id"] == wanted]
+    matches = exact or [s for s in sessions if s["id"].startswith(wanted)]
+    if len(matches) == 1:
+        return matches[0]
+    what = "matches several sessions" if matches else "is not a session of this assessment"
+    console.print(f"[red]✗ {wanted} {what}.[/red] Its sessions: "
+                  f"{', '.join(s['id'][:8] for s in sessions) or 'none'}\n")
+    sys.exit(1)
+
+
+def _choose_session(sessions: list, running: set, assessment_name: str) -> Optional[dict]:
+    """Ask which session to open; None for a new one. Without a terminal: the
+    latest running session, else a new one."""
+    live = [s for s in sessions if s["tmux"] in running]
+    if not sessions:
+        return None
+    if not sys.stdin.isatty():
+        return live[0] if live else None
+    table = Table(box=box.SIMPLE, title=f"Sessions of {assessment_name}", title_justify="left")
+    for col in ("#", "Session", "Model", "Status", "Last active"):
+        table.add_column(col)
+    shown = sessions[:15]
+    for i, s in enumerate(shown, 1):
+        when = (s.get("updated_at") or s.get("started_at") or "")[:16].replace("T", " ")
+        status = "[green]running[/green]" if s["tmux"] in running else "[dim]stopped[/dim]"
+        table.add_row(str(i), f"{s['title'] or ''} [dim]{s['id'][:8]}[/dim]", s.get("model") or "",
+                      status, when)
+    table.add_row("n", "New session", "", "", "")
+    console.print(table)
+    default = str(shown.index(live[0]) + 1) if live else "n"
+    choices = [str(i) for i in range(1, len(shown) + 1)] + ["n"]
+    answer = click.prompt("Open", type=click.Choice(choices), default=default, show_choices=False)
+    return None if answer == "n" else shown[int(answer) - 1]
 
 
 @agent_cli.command("shell")
@@ -1823,33 +1767,42 @@ def agent_shell(assessment):
     os.execvp("docker", ["docker", "exec", "-it", "-u", AGENT_USER, container, "bash", "-l"])
 
 
+def _container_request(assessment: str, remove: bool) -> None:
+    """DELETE .../agent/container: the backend revokes the assessment's gateway
+    tokens first, then aida-runner stops (or removes) the container."""
+    container = _find_agent_container(assessment)
+    assessment_id = container[len(AGENT_CONTAINER_PREFIX):]
+    backend_url = os.getenv("BACKEND_API_URL", DEFAULT_BACKEND)
+    token = authenticate(backend_url)
+    try:
+        result = _agent_api("DELETE", backend_url, token, f"/assessments/{assessment_id}/agent/container",
+                            params={"remove": "true"} if remove else None, timeout=120.0)
+    except AgentApiError as exc:
+        _agent_api_failure(exc, assessment)
+    for error in result.get("errors") or []:
+        console.print(f"[yellow]⚠ {error}[/yellow]")
+    console.print(f"[green]✓[/green] {'Removed' if remove else 'Stopped'} [cyan]{container}[/cyan]\n")
+
+
 @agent_cli.command("stop")
 @click.argument("assessment")
 def agent_stop(assessment):
     """Stop ASSESSMENT's agent container (files and installed tools are kept)."""
-    container = _find_agent_container(assessment)
-    _docker("stop", container)
-    console.print(f"[green]✓[/green] Stopped [cyan]{container}[/cyan]\n")
+    _container_request(assessment, remove=False)
 
 
 @agent_cli.command("rm")
 @click.argument("assessment")
 @click.option("-f", "--force", is_flag=True, help="Don't ask for confirmation")
 def agent_rm(assessment, force):
-    """Remove ASSESSMENT's agent container, network and Claude login (the workspace is kept)."""
+    """Remove ASSESSMENT's agent container, network and Claude settings (the workspace is kept)."""
     container = _find_agent_container(assessment)
     if not force and not click.confirm(
         f"Remove {container}? Workspace files stay on disk; tools installed in the container, "
-        "and its Claude login and conversations, are lost"
+        "and its Claude settings and conversations, are lost"
     ):
         return
-    assessment_id = container[len(AGENT_CONTAINER_PREFIX):]
-    network = f"{AGENT_NETWORK_PREFIX}{assessment_id}"
-    _docker("rm", "-f", container)
-    _docker("network", "disconnect", "-f", network, BACKEND_CONTAINER, check=False)
-    _docker("network", "rm", network, check=False)
-    _docker("volume", "rm", f"{AGENT_CLAUDE_VOLUME_PREFIX}{assessment_id}", check=False)
-    console.print(f"[green]✓[/green] Removed [cyan]{container}[/cyan]\n")
+    _container_request(assessment, remove=True)
 
 
 @agent_cli.command("ps")
