@@ -23,7 +23,7 @@
   <img src="https://img.shields.io/badge/License-AGPL_v3-blue" alt="License">
   <img src="https://img.shields.io/badge/Agent-Autonomous-red" alt="Autonomous">
   <img src="https://img.shields.io/badge/Claude%20Code-Anthropic--compatible%20models-green" alt="Claude Code, Anthropic-compatible models">
-  <img src="https://img.shields.io/badge/Version-1.1.0-purple" alt="Version">
+  <img src="https://img.shields.io/badge/Version-1.2.0-purple" alt="Version">
   <a href="https://github.com/Vasco0x4/AIDA/stargazers"><img src="https://img.shields.io/github/stars/Vasco0x4/AIDA?style=flat&label=Stars&color=gold" alt="GitHub Stars"></a>
   <a href="https://discord.gg/RVJTWtkVA2"><img src="https://img.shields.io/badge/Discord-Join%20Community-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
 </p>
@@ -180,14 +180,18 @@ Each assessment's container is built on AIDA's `aida-pentest` image (~2 GB) with
 
 ---
 
-## What's New
+## What's New in v1.2.0
 
+- **One command to install** — HTTPS on port 31337, a setup code for the first account, `aida update` to upgrade (your data is kept)
 - **Claude Code in each assessment's container** — **Open in terminal** or `aida run`; nothing runs on your host
 - **Lead agent and workers** — the lead splits the assessment into missions and runs worker subagents in parallel
 - **LLM gateway** — Anthropic, OpenRouter, DeepInfra or any Anthropic-compatible endpoint; the container never holds your key; usage in Settings › AI
 - **Get started guide** — on the dashboard after the first login: connect your AI, create an assessment, launch the agent
 - **AI Chatbot template** — LLM red-team on a chatbot, every exchange logged and numbered
 - **No password on the AIDA machine** — `aida run` signs in through the backend container (`AIDA_NO_LOCAL_AUTH=1` turns it off)
+- **Out-of-scope alert** — when the agent points an attack tool at a host outside the scope, it is told at once and you get **Add to scope** / **Dismiss**; nothing is blocked
+- **Web search for the agent** — Claude Code's WebSearch (Anthropic; other providers if they support it)
+- **amd64 and arm64 images** — native on Apple Silicon and ARM Linux
 
 ### v1.1.0
 
