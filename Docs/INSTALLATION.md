@@ -161,7 +161,7 @@ aida rm "target-corp"                  # remove container, network and Claude vo
 | Resources | at most 4 GB of memory, 2 CPUs and 2048 processes. Change them with `AIDA_AGENT_MEMORY`, `AIDA_AGENT_CPUS` and `AIDA_AGENT_PIDS_LIMIT` (empty = no limit) |
 | Claude config | its own volume `aida-agent-claude-<id>` (settings and conversations), never shared with another assessment |
 | Model | through AIDA's gateway, with a token per session, revoked when the session ends |
-| Policy | fixed in the image (`/etc/claude-code/managed-settings.json`): Bash commands logged, WebSearch off, only AIDA's hooks |
+| Policy | fixed in the image (`/etc/claude-code/managed-settings.json`): Bash commands logged, only AIDA's hooks |
 | Workspace | only this assessment's folder (`~/.aida/workspaces/<name>`), mounted at the same path as in `aida-pentest` |
 | Network | its own bridge `aida-agent-net-<id>`: internet access and the AIDA backend reachable as `aida-backend` |
 | MCP | HTTP transport with an `agent` API key bound to this assessment, made with the container: the agent can't load, list or create any other assessment |

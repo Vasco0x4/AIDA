@@ -89,8 +89,8 @@ ENV TERM=xterm-256color
 #    belongs to root: the agent can read it, not change it.
 # -----------------------------------------------------------------------------
 COPY aida-agent-init aida-hook /usr/local/bin/
-# Loaded by every Claude Code process: the PostToolUse hook, WebSearch
-# denied, no WebFetch preflight, managed hooks only.
+# Loaded by every Claude Code process: the PostToolUse hook, no WebFetch
+# preflight, managed hooks only.
 COPY managed-settings.json /etc/claude-code/managed-settings.json
 RUN chmod 0755 /usr/local/bin/aida-agent-init /usr/local/bin/aida-hook \
     && chmod 0644 /etc/claude-code/managed-settings.json \
