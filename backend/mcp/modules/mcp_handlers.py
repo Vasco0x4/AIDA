@@ -106,6 +106,41 @@ def _pinned_assessment_refusal(name: str, arguments: dict, mcp_service) -> Optio
     return None
 
 
+async def _scope_notice(name: str, arguments: dict, mcp_service) -> Optional[str]:
+    """Ask the backend whether this active tool call leaves the scope (warn only).
+
+    The backend records an out-of-scope alert for the user and returns the
+    agent's notice, or None. Any failure means no notice: nothing is blocked.
+    """
+    if not mcp_service.current_assessment_id:
+        return None
+    if name == "http_request":
+        body = {"url": str(arguments.get("url") or ""), "tool": "http_request"}
+    elif name == "scan":
+        scan_type = str(arguments.get("type") or "")
+        tool = "nmap" if scan_type.startswith("nmap") else scan_type
+        body = {"command": f"{tool} {arguments.get('target') or ''}"}
+    else:
+        body = {"command": str(arguments.get("command") or "")}
+    try:
+        response = await mcp_service.http_client.post(
+            f"{mcp_service.backend_url}/assessments/{mcp_service.current_assessment_id}/scope-alerts/check",
+            json=body,
+        )
+        if response.status_code != 200:
+            return None
+        notice = response.json().get("notice")
+        return notice if isinstance(notice, str) and notice else None
+    except Exception:
+        return None
+
+
+def _with_scope_notice(result: List[TextContent], notice: Optional[str]) -> List[TextContent]:
+    if not notice:
+        return result
+    return list(result) + [TextContent(type="text", text=f"**AIDA scope:** {notice}")]
+
+
 async def handle_tool_call(name: str, arguments: dict, mcp_service) -> List[TextContent]:
     """Handle tool calls from Claude - Main dispatcher"""
     try:
@@ -173,18 +208,21 @@ async def handle_tool_call(name: str, arguments: dict, mcp_service) -> List[Text
         # ========== Command Execution ==========
 
         elif name == "execute":
-            return await _handle_execute(arguments, mcp_service)
+            notice = await _scope_notice(name, arguments, mcp_service)
+            return _with_scope_notice(await _handle_execute(arguments, mcp_service), notice)
 
         elif name == "python_exec":
             return await _handle_python_exec(arguments, mcp_service)
 
         elif name == "http_request":
-            return await _handle_http_request(arguments, mcp_service)
+            notice = await _scope_notice(name, arguments, mcp_service)
+            return _with_scope_notice(await _handle_http_request(arguments, mcp_service), notice)
 
         # ========== Pentesting Tools ==========
 
         elif name == "scan":
-            return await _handle_scan(arguments, mcp_service)
+            notice = await _scope_notice(name, arguments, mcp_service)
+            return _with_scope_notice(await _handle_scan(arguments, mcp_service), notice)
 
         elif name == "subdomain_enum":
             return await _handle_subdomain_enum(arguments, mcp_service)

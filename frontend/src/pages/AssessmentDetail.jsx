@@ -13,6 +13,8 @@ import ContextDocumentsPanel from '../components/assessment/ContextDocumentsPane
 import AttackTimeline from '../components/assessment/AttackTimeline';
 import SendReportModal from '../components/assessment/SendReportModal';
 import OpenInTerminalButton from '../components/assessment/OpenInTerminalButton';
+import ScopeAlerts from '../components/assessment/ScopeAlerts';
+import { parseScopeList, scopeListText } from '../utils/scopeAlerts';
 
 import ChangeContainerModal from '../components/workspace/ChangeContainerModal';
 import MethodologyReport from '../components/assessment/MethodologyReport';
@@ -544,6 +546,9 @@ const AssessmentDetail = () => {
         />
       )}
 
+      {/* The agent's active tools outside the scope (warn only) */}
+      <ScopeAlerts assessmentId={id} subscribe={subscribe} />
+
       {/* Stats en ligne compactes */}
       <div className="grid grid-cols-6 gap-3 text-center">
         <div className="bg-gray-50 dark:bg-neutral-800 p-3 rounded border border-neutral-200 dark:border-neutral-700">
@@ -600,8 +605,8 @@ const AssessmentDetail = () => {
             <div className="flex flex-col gap-1">
               <span className="text-xs font-semibold uppercase tracking-wide text-neutral-400 dark:text-neutral-500">Domains</span>
               <EditableField
-                value={assessment.target_domains || ''}
-                onSave={(value) => updateAssessment('target_domains', value)}
+                value={scopeListText(assessment.target_domains)}
+                onSave={(value) => updateAssessment('target_domains', parseScopeList(value))}
                 placeholder="Target domains"
                 multiline
                 className="text-gray-900 dark:text-neutral-100"
@@ -610,8 +615,8 @@ const AssessmentDetail = () => {
             <div className="flex flex-col gap-1">
               <span className="text-xs font-semibold uppercase tracking-wide text-neutral-400 dark:text-neutral-500">IP Scopes</span>
               <EditableField
-                value={assessment.ip_scopes || ''}
-                onSave={(value) => updateAssessment('ip_scopes', value)}
+                value={scopeListText(assessment.ip_scopes)}
+                onSave={(value) => updateAssessment('ip_scopes', parseScopeList(value))}
                 placeholder="IP scopes"
                 multiline
                 className="text-gray-900 dark:text-neutral-100"
