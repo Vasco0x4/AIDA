@@ -2,7 +2,7 @@
 Configuration for AIDA - AI-Driven Security Assessment
 """
 import os
-from typing import Optional
+from typing import ClassVar, Optional
 from pydantic import field_validator
 from pydantic_settings import BaseSettings
 
@@ -14,7 +14,9 @@ class Settings(BaseSettings):
     PROJECT_NAME: str = "AIDA"
     PROJECT_TAGLINE: str = "AI-Driven Security Assessment"
     PROJECT_DESCRIPTION: str = "Intelligent autonomous penetration testing powered by AI"
-    VERSION: str = "1.2.0"
+    # The code is the only source: a VERSION= line in backend/.env (copied from
+    # the 1.1.0 templates) must not change it.
+    VERSION: ClassVar[str] = "1.2.0"
     API_V1_PREFIX: str = "/api"
 
     # Database Credentials. In Docker, POSTGRES_HOST is the directory of
