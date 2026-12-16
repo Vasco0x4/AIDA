@@ -6,6 +6,7 @@ import commandSettingsService from '../../services/commandSettingsService';
 import { useWebSocketContext } from '../../contexts/WebSocketContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
+import { version } from '../../../package.json';
 
 const Sidebar = ({ onToggle }) => {
   const { isDark } = useTheme();
@@ -154,7 +155,7 @@ const Sidebar = ({ onToggle }) => {
               <p className="text-xs font-medium text-neutral-900 dark:text-neutral-100 truncate">
                 {user ? user.username : 'AIDA'}
               </p>
-              <p className="text-xs text-neutral-500 dark:text-neutral-400">v1.1.0</p>
+              <p className="text-xs text-neutral-500 dark:text-neutral-400">v{version}</p>
             </div>
             <button
               onClick={logout}
