@@ -96,7 +96,7 @@ Your expertise stays where it matters. The grunt work runs on its own.
 
 ## Quick Start
 
-**You need:** Docker ([Docker Desktop](https://www.docker.com/products/docker-desktop/) or [OrbStack](https://orbstack.dev) on macOS), git and Python 3.10+ (Debian/Ubuntu/Kali: `sudo apt install python3 python3-venv`).
+**You need:** Docker ([Docker Desktop](https://www.docker.com/products/docker-desktop/) or [OrbStack](https://orbstack.dev) on macOS), git and Python 3.10+. On Ubuntu, all of it in one command: `sudo apt install docker.io docker-compose-v2 git python3 python3-venv curl && sudo usermod -aG docker $USER`, then log out and back in (Kali and other distributions: [INSTALLATION.md](Docs/INSTALLATION.md#install)).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Vasco0x4/AIDA/main/install.sh | bash
