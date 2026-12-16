@@ -41,10 +41,14 @@ def ensure_cli_dependencies():
     if not VENV_DIR.exists():
         print(f"📦 Creating virtual environment at {VENV_DIR}...", file=sys.stderr)
         try:
-            subprocess.run([sys.executable, "-m", "venv", str(VENV_DIR)], check=True, capture_output=True)
+            subprocess.run([sys.executable, "-m", "venv", str(VENV_DIR)],
+                           check=True, capture_output=True, text=True)
         except subprocess.CalledProcessError as e:
-            print(f"❌ Failed to create venv: {e}", file=sys.stderr)
-            print("💡 Install dependencies manually: pip install -r requirements.txt", file=sys.stderr)
+            print("❌ Failed to create the virtual environment.", file=sys.stderr)
+            if e.stderr:
+                print(e.stderr.rstrip(), file=sys.stderr)
+            print(f"💡 Create it yourself, then re-run:\n"
+                  f"   {sys.executable} -m venv {VENV_DIR}", file=sys.stderr)
             sys.exit(1)
         
         # Update python_bin to use new venv
@@ -55,14 +59,19 @@ def ensure_cli_dependencies():
         print(f"📥 Installing from {REQUIREMENTS_FILE.name}...", file=sys.stderr)
         try:
             subprocess.run(
-                [python_bin, "-m", "pip", "install", "--quiet", "-r", str(REQUIREMENTS_FILE)],
+                [python_bin, "-m", "pip", "install", "-r", str(REQUIREMENTS_FILE)],
                 check=True,
-                capture_output=True
+                capture_output=True,
+                text=True,
             )
             print("✅ Dependencies installed successfully", file=sys.stderr)
         except subprocess.CalledProcessError as e:
-            print(f"❌ Failed to install dependencies: {e}", file=sys.stderr)
-            print("💡 Try manually: pip install click httpx rich", file=sys.stderr)
+            print("❌ Failed to install the CLI dependencies (click, httpx, rich).", file=sys.stderr)
+            for stream in (e.stdout, e.stderr):   # pip's real reason is in here
+                if stream:
+                    print(stream.rstrip(), file=sys.stderr)
+            print(f"\n💡 Install them yourself, then re-run:\n"
+                  f"   {python_bin} -m pip install -r {REQUIREMENTS_FILE}", file=sys.stderr)
             sys.exit(1)
     
     # If we installed in venv, we need to re-execute with that Python
@@ -414,7 +423,7 @@ def _validate_token(backend_url: str, token: str) -> bool:
         return r.status_code == 200
     except httpx.ConnectError:
         console.print("[red]✗ Cannot reach backend — is it running?[/red]\n")
-        console.print("  → [cyan]docker-compose up -d[/cyan]\n")
+        console.print("  → [cyan]aida start[/cyan]\n")
         sys.exit(1)
 
 
@@ -441,7 +450,7 @@ def _do_login(backend_url: str) -> str:
             sys.exit(1)
     except httpx.ConnectError:
         console.print("[red]✗ Cannot reach backend — is it running?[/red]\n")
-        console.print("  → [cyan]docker-compose up -d[/cyan]\n")
+        console.print("  → [cyan]aida start[/cyan]\n")
         sys.exit(1)
 
 
@@ -460,6 +469,49 @@ def _fetch_api_key(backend_url: str, session_token: str) -> Optional[str]:
     return None
 
 
+def _local_trust_token() -> Optional[str]:
+    """Mint an API token straight from the backend container, no password.
+
+    Whoever can `docker exec` into aida_backend can already read the database
+    and reset any password (Docs/RESET_PASSWORD.md), so asking them for a
+    password adds friction, not security — and it was asked again in the
+    terminal that "Open in terminal" opens, right after signing in on the web.
+    The token is for the first active admin (agent sessions need an admin).
+    Returns None when AIDA runs on another machine (no such container here):
+    then the usual login applies. AIDA_NO_LOCAL_AUTH=1 turns this off.
+    """
+    if os.getenv("AIDA_NO_LOCAL_AUTH"):
+        return None
+    script = (
+        "from database import SessionLocal\n"
+        "from models.user import User\n"
+        "from auth import create_api_token\n"
+        "db = SessionLocal()\n"
+        "u = (db.query(User).filter(User.role == 'admin', User.is_active.is_(True))\n"
+        "     .order_by(User.id).first())\n"
+        "print('TOKEN|%s|%s' % (u.username, create_api_token(u.id, u.username)) if u else 'NO_ADMIN')\n"
+    )
+    container = os.getenv("AIDA_BACKEND_CONTAINER", "aida_backend")
+    try:
+        result = subprocess.run(["docker", "exec", "-i", container, "python", "-"],
+                                input=script, capture_output=True, text=True, timeout=30)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    for line in result.stdout.splitlines():
+        if line.startswith("TOKEN|"):
+            _, username, token = line.split("|", 2)
+            console.print(f"[green]✓[/green] Signed in as [cyan]{username}[/cyan] "
+                          "[dim](AIDA runs on this machine: no password needed)[/dim]")
+            return token.strip()
+        if line.strip() == "NO_ADMIN":
+            console.print("[yellow]⚠ No admin account yet — create it in the web UI first "
+                          "(the setup code: [cyan]aida status[/cyan]).[/yellow]\n")
+            sys.exit(1)
+    return None
+
+
 def authenticate(backend_url: str) -> str:
     """Return a valid token for backend API calls.
 
@@ -467,7 +519,8 @@ def authenticate(backend_url: str) -> str:
       1. AIDA_TOKEN env var (CI / scripting)
       2. .aida/api-key  — long-lived (1 year), never prompts once set
       3. .aida/session  — 24h token from a previous login
-      4. Interactive login → issues api-key stored in .aida/api-key
+      4. AIDA runs on this machine → token minted locally, no password
+      5. Interactive login → issues api-key stored in .aida/api-key
     """
     # 1. Env var override (CI / scripting)
     token = os.getenv("AIDA_TOKEN")
@@ -494,7 +547,13 @@ def authenticate(backend_url: str) -> str:
     if token:
         SESSION_FILE.unlink(missing_ok=True)
 
-    # 4. Interactive login — first time or after key revocation
+    # 4. AIDA runs on this machine: no password (see _local_trust_token)
+    api_key = _local_trust_token()
+    if api_key and _validate_token(backend_url, api_key):
+        _write_file_token(API_KEY_FILE, api_key)
+        return api_key
+
+    # 5. Interactive login — AIDA runs elsewhere, or AIDA_NO_LOCAL_AUTH is set
     session_token = _do_login(backend_url)
     api_key = _fetch_api_key(backend_url, session_token)
     if api_key:
@@ -598,9 +657,9 @@ def resolve_workspace(assessment_name: str, backend_url: str, token: str = "") -
             # Backend is not reachable at all — don't retry, fail fast
             console.print("\n[red]✗ Failed to connect to AIDA backend[/red]\n")
             console.print("[yellow]Troubleshooting:[/yellow]")
-            console.print("  1. Check: [cyan]docker-compose ps[/cyan]")
-            console.print("  2. Start: [cyan]docker-compose up -d[/cyan]")
-            console.print("  3. Test:  [cyan]curl http://localhost:8000/health[/cyan]\n")
+            console.print("  1. Check: [cyan]aida status[/cyan]")
+            console.print("  2. Start: [cyan]aida start[/cyan]")
+            console.print("  3. Still failing: [cyan]aida doctor[/cyan]\n")
             sys.exit(1)
 
         except (httpx.ReadError, httpx.WriteError, httpx.PoolTimeout, httpx.ConnectTimeout, httpx.ReadTimeout) as e:
@@ -611,25 +670,27 @@ def resolve_workspace(assessment_name: str, backend_url: str, token: str = "") -
             else:
                 console.print(f"\n[red]✗ Backend connection failed after {max_retries} attempts: {e}[/red]\n")
                 console.print("[yellow]Troubleshooting:[/yellow]")
-                console.print("  1. Check: [cyan]docker-compose ps[/cyan]")
-                console.print("  2. Restart backend: [cyan]docker-compose restart backend[/cyan]")
-                console.print("  3. Check logs: [cyan]docker-compose logs backend --tail=50[/cyan]\n")
+                console.print("  1. Check: [cyan]aida status[/cyan]")
+                console.print("  2. Restart: [cyan]aida restart[/cyan]")
+                console.print("  3. Check logs: [cyan]aida logs backend[/cyan]\n")
                 sys.exit(1)
 
     return None
+
+
+def _web_url(path: str = "") -> str:
+    """The web UI on this machine (start.sh writes .aida/port for a custom port)."""
+    port_file = AIDA_ROOT / ".aida" / "port"
+    port = os.getenv("AIDA_PORT") or (port_file.read_text().strip() if port_file.exists() else "31337")
+    return f"https://localhost:{port}{path}"
 
 
 def show_assessment_not_found(assessment_name: str, backend_url: str):
     """Display detailed error when assessment workspace cannot be resolved"""
     console.print(f"\n[red]✗ Cannot load assessment '{assessment_name}'[/red]\n")
 
-    container_pref = CONTAINER_PREFS_FILE.read_text().strip() if CONTAINER_PREFS_FILE.exists() else "aida-pentest"
-
-    if container_pref == "exegol" and not check_exegol_installed():
-        console.print("[yellow]⚠ No Exegol container detected on this system[/yellow]\n")
-        console.print("[bold]Start an Exegol container before using AIDA:[/bold]")
-        console.print("  [cyan]exegol start <name>[/cyan]\n")
-
+    console.print("  Check the name: it is the assessment's name in the web UI (quote it if it has spaces).")
+    console.print(f"  No assessment yet? Create one there first:\n  → [cyan]{_web_url()}[/cyan]\n")
     sys.exit(1)
 
 
@@ -782,7 +843,7 @@ def main(assessment, model, permission_mode, preprompt, base_url, api_key, no_mc
         except httpx.ConnectError:
             console.print("[red]✗ Failed to connect to AIDA backend[/red]")
             console.print("\nStart the backend:")
-            console.print("  → [cyan]docker-compose up -d[/cyan]\n")
+            console.print("  → [cyan]aida start[/cyan]\n")
             sys.exit(1)
         except (httpx.ReadError, httpx.WriteError, httpx.PoolTimeout, httpx.ConnectTimeout, httpx.ReadTimeout) as e:
             console.print(f"[red]✗ Backend connection dropped: {e}[/red]")
@@ -1286,13 +1347,9 @@ AGENT_IMAGE = os.getenv(
 AGENT_BUILD_DIR = AIDA_ROOT / "agent"
 # Must match the backend's AGENT_CONTAINER_PREFIX (same env var name there).
 AGENT_CONTAINER_PREFIX = os.getenv("AGENT_CONTAINER_PREFIX", "aida-agent-")
-AGENT_TMUX_SESSION = "aida"
 AGENT_USER = "aida"
 AGENT_HOME = f"/home/{AGENT_USER}/.aida"
 BACKEND_CONTAINER = os.getenv("AIDA_BACKEND_CONTAINER", "aida_backend")
-DEPLOYMENT_MODE_FILE = AIDA_CONFIG_DIR / "deployment-mode"
-# A web session in these states is working: taking it interrupts the agent.
-BUSY_SESSION_STATES = ("starting", "running", "waiting_approval")
 
 AGENT_COMMANDS = ("run", "shell", "stop", "rm", "ps")
 
@@ -1326,16 +1383,9 @@ def _check_agent_prerequisites() -> None:
     if not _docker_ok("info"):
         console.print("[red]✗ Docker daemon is not reachable — start Docker first[/red]\n")
         sys.exit(1)
-    mode = _read_file_token(DEPLOYMENT_MODE_FILE)
-    if mode == "localhost":
-        console.print(
-            "[red]✗ Agent containers need container mode.[/red] "
-            "This install runs in localhost mode — restart with [cyan]./start.sh --container[/cyan]\n"
-        )
-        sys.exit(1)
     if _container_state(BACKEND_CONTAINER) != "running":
         console.print(f"[red]✗ Backend container '{BACKEND_CONTAINER}' is not running[/red]")
-        console.print("  → [cyan]./start.sh[/cyan]\n")
+        console.print("  → [cyan]aida start[/cyan]\n")
         sys.exit(1)
 
 
@@ -1400,12 +1450,12 @@ def _agent_api_failure(exc: AgentApiError, assessment_name: str) -> None:
             console.print("  aida-runner creates the agent containers → [cyan]aida status[/cyan], "
                           "then [cyan]aida restart[/cyan] if aida_runner is down")
         console.print()
-    elif exc.code == "session_busy":
-        console.print(f"[red]✗ {exc.message}[/red]\n")
-    elif exc.code in ("llm_not_configured", "invalid_model", "budget_reached"):
-        console.print(f"[red]✗ {exc.message}[/red]  → Settings › AI in the web UI\n")
+    elif exc.code in ("llm_not_configured", "invalid_model"):
+        console.print(f"[red]✗ {exc.message}[/red]")
+        console.print(f"  Add your API key in Settings › AI, then run this again:\n"
+                      f"  → [cyan]{_web_url('/settings?tab=ai')}[/cyan]\n")
     elif exc.status == 404 and not exc.code:
-        console.print("[red]✗ This AIDA backend has no agent console routes yet[/red]  → [cyan]aida update[/cyan]\n")
+        console.print("[red]✗ This AIDA backend has no agent session routes yet[/red]  → [cyan]aida update[/cyan]\n")
     elif exc.status == 403:
         console.print("[red]✗ Agent sessions need an admin account[/red]\n")
     else:
@@ -1425,9 +1475,15 @@ def _env_file(env: dict) -> str:
                    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(key)))
 
 
-def _tmux_running(container: str) -> bool:
-    return _docker_ok("exec", "-u", AGENT_USER, container,
-                      "tmux", "has-session", "-t", AGENT_TMUX_SESSION)
+def _tmux_sessions(container: str) -> set:
+    """The tmux sessions running in the container (one per agent session)."""
+    result = _docker("exec", "-u", AGENT_USER, container, "tmux", "list-sessions",
+                     "-F", "#{session_name}", check=False)
+    return set(result.stdout.split()) if result.returncode == 0 else set()
+
+
+def _tmux_alive(container: str, name: str) -> bool:
+    return _docker_ok("exec", "-u", AGENT_USER, container, "tmux", "has-session", "-t", f"={name}")
 
 
 def _agent_containers(fields: str) -> list:
@@ -1451,7 +1507,7 @@ def _find_agent_container(assessment: str) -> str:
         if assessment == aid or assessment.strip().lower() == aname.strip().lower():
             return name
     console.print(f"[red]✗ No agent container for '{assessment}'[/red] — start one with "
-                  f"[cyan]./aida run \"{assessment}\"[/cyan]\n")
+                  f"[cyan]aida run \"{assessment}\"[/cyan]\n")
     sys.exit(1)
 
 
@@ -1480,17 +1536,6 @@ def fetch_agent_system_prompt(preprompt: Optional[str], assessment_id: int,
     return r.json()["system_prompt"]
 
 
-def _ask_takeover(assessment_name: str) -> str:
-    """The web agent is working: take its session, open a new one, or stop here."""
-    console.print(f"[yellow]⚠ The agent of [bold]{assessment_name}[/bold] is working in the web console.[/yellow]")
-    console.print("  [cyan]t[/cyan]  take its session in the terminal (the web agent is interrupted)")
-    console.print("  [cyan]n[/cyan]  start a new session in the terminal (the web session ends)")
-    console.print("  [cyan]c[/cyan]  cancel")
-    choice = click.prompt("Your choice", type=click.Choice(["t", "n", "c"]), default="t",
-                          show_choices=False)
-    return {"t": "take", "n": "new", "c": "cancel"}[choice]
-
-
 @click.group()
 def agent_cli():
     """Per-assessment agent containers (Claude Code runs inside the container)."""
@@ -1499,30 +1544,35 @@ def agent_cli():
 @agent_cli.command("run")
 @click.argument("assessment")
 @click.argument("prompt", nargs=-1)
-@click.option("-y", "--yes", is_flag=True,
-              help="Skip Claude permission prompts (Claude is sandboxed in the container)")
-@click.option("-m", "--model", default=None, help="Claude model to use (one the assessment allows)")
-@click.option("--permission-mode", default=None, help="Claude Code permission mode")
-@click.option("--preprompt", type=click.Path(), default=None, help="Custom preprompt file")
-@click.option("--new", "new_session", is_flag=True,
-              help="Start a new Claude session instead of taking the current one")
 @click.option("--session", "session_opt", default=None, metavar="ID",
-              help="Take this session of the web console (its id, or the start of it) "
-                   "instead of the latest one; the others keep running")
+              help="Open this session (its id, or the start of it) instead of choosing one")
+@click.option("--new", "new_session", is_flag=True, help="Start a new session")
+@click.option("--title", default=None, help="Name of the new session")
+@click.option("-m", "--model", default=None, help="Model to use (one the assessment allows)")
+@click.option("--context", "context_window", default=None, metavar="SIZE",
+              help="The model's context window for this launch: 1m, 200k, 400000... "
+                   "(default: Settings › AI, else detected from the model)")
+@click.option("--ask", is_flag=True,
+              help="Keep Claude's permission prompts (by default Claude runs without them: "
+                   "the container is its sandbox)")
+@click.option("--permission-mode", default=None, help="Claude Code permission mode (implies --ask)")
+@click.option("--preprompt", type=click.Path(), default=None, help="Custom preprompt file")
 @click.option("--recreate", is_flag=True,
               help="Recreate the container (workspace and Claude conversations kept, tools installed in it are lost)")
-@click.option("--continue", "resume", is_flag=True, hidden=True,
-              help="Resume the last session (now the default)")
 @click.option("--pull", is_flag=True,
               help="Download the latest aida-agent image first (then --recreate switches to it)")
 @click.option("--rebuild", is_flag=True,
               help="Build the aida-agent image from agent/Dockerfile instead of downloading it")
-def agent_run(assessment, prompt, yes, model, permission_mode, preprompt, new_session, session_opt,
-              recreate, resume, pull, rebuild):
-    """Start (or re-attach to) Claude Code inside ASSESSMENT's own container.
+@click.option("-y", "--yes", is_flag=True, hidden=True, help="No permission prompts (now the default)")
+@click.option("--continue", "resume", is_flag=True, hidden=True, help="Kept for old scripts")
+def agent_run(assessment, prompt, session_opt, new_session, title, model, context_window, ask,
+              permission_mode, preprompt, recreate, pull, rebuild, yes, resume):
+    """Run Claude Code for ASSESSMENT in its own container, in a tmux session.
 
-    The session is the one of the web console's agent: the terminal takes it,
-    and gives it back when you quit Claude (Ctrl-b d detaches and keeps it).
+    Each session of the assessment has its own tmux session (aida-<id>):
+    several run side by side, and opening one never stops another. Without
+    --session or --new, choose one from the list. Ctrl-b d detaches (Claude
+    keeps running); `aida run` re-attaches.
     """
     _check_agent_prerequisites()
     if new_session and session_opt:
@@ -1567,117 +1617,144 @@ def agent_run(assessment, prompt, yes, model, permission_mode, preprompt, new_se
         console.print("[dim]A newer agent image is available — --recreate switches to it "
                       "(tools installed in the container are lost)[/dim]")
 
-    # 2. Claude already runs in this container's terminal session: re-attach.
-    running = _tmux_running(container)
-    if running and new_session:
-        _docker("exec", "-u", AGENT_USER, container, "tmux", "kill-session", "-t", AGENT_TMUX_SESSION)
-        running = False
+    # 2. The session: the one asked for, a new one, or one chosen from the list.
+    running = _tmux_sessions(container)
+    sessions = _list_sessions(backend_url, token, base, assessment_name)
+    if new_session:
+        chosen = None
+    elif session_opt:
+        chosen = _match_session(session_opt, sessions)
+    else:
+        chosen = _choose_session(sessions, running, assessment_name)
 
-    chosen = _pick_session(session_opt, backend_url, token, base, assessment_name) \
-        if session_opt else None
-    # What the terminal gives back when Claude's tmux session ends: the session
-    # it took, or (re-attaching) whatever it holds.
-    release_path = f"{base}/session/terminal"
-    if not running:
-        # 3. One interface at a time drives a session.
-        new = new_session
-        try:
-            status = _agent_api("GET", backend_url, token,
-                                f"{base}/sessions/{chosen}" if chosen else f"{base}/session")
-        except AgentApiError as exc:
-            _agent_api_failure(exc, assessment_name)
-        state = (status.get("session") or {}).get("state")
-        if not new and state in BUSY_SESSION_STATES:
-            if not sys.stdin.isatty():
-                console.print("[red]✗ The agent is working in the web console.[/red] Interrupt or stop it "
-                              "there, or run with [cyan]--new[/cyan] for a session of your own.\n")
-                sys.exit(1)
-            choice = _ask_takeover(assessment_name)
-            if choice == "cancel":
-                return
-            new = choice == "new"
+    # 3. Already running in its tmux session: re-attach.
+    if chosen and chosen["tmux"] in running:
+        if model or context_window or ask or permission_mode or prompt or preprompt:
+            console.print("[yellow]⚠ This session is already running — options ignored. Quit Claude "
+                          "in it, then `aida run` again to change them.[/yellow]")
+        console.print(f"[dim]Re-attaching to {chosen['title'] or 'session'} "
+                      f"({chosen['id'][:8]}, {chosen['model'] or 'default model'})[/dim]")
+        _attach(container, chosen["tmux"], chosen["id"], backend_url, token, base, assessment_name)
+        return
 
-        # 4. Take the session: the web lets go, the terminal gets a gateway token.
-        try:
-            if chosen and not new:
-                held = _agent_api("POST", backend_url, token, f"{base}/sessions/{chosen}/terminal",
-                                  timeout=60.0)
-            else:
-                held = _agent_api("POST", backend_url, token, f"{base}/session/terminal",
-                                  body={"new": new}, timeout=60.0)
-        except AgentApiError as exc:
-            _agent_api_failure(exc, assessment_name)
-        session_id = held["session_id"]
-        release_path = f"{base}/sessions/{session_id}/terminal"
-        system_prompt = (fetch_agent_system_prompt(preprompt, assessment_id, backend_url, token)
-                         if preprompt else held["system_prompt"])
-        _write_agent_file(container, f"{AGENT_HOME}/system-prompt.md", system_prompt)
-        # The token goes through a private file, never through a command line.
-        _write_agent_file(container, f"{AGENT_HOME}/terminal.env", _env_file(held["env"]))
-        # The workers the lead may launch (aida-claude passes them with --agents);
-        # "{}" from an older backend, so no stale definitions linger.
-        _write_agent_file(container, f"{AGENT_HOME}/agents.json", json.dumps(held.get("agents") or {}))
+    # 4. Start it: a gateway token, its files, then Claude in a new tmux session.
+    options = {k: v for k, v in (("model", model), ("context", context_window)) if v}
+    try:
+        if chosen:
+            opened = _agent_api("POST", backend_url, token, f"{base}/sessions/{chosen['id']}/terminal",
+                                body=options or None)
+        else:
+            opened = _agent_api("POST", backend_url, token, f"{base}/sessions",
+                                body={**options, **({"title": title} if title else {})})
+    except AgentApiError as exc:
+        _agent_api_failure(exc, assessment_name)
+    session_id, tmux_name = opened["session_id"], opened["tmux"]
+    if opened.get("previous_model"):
+        console.print(f"[yellow]⚠ Model changed: {opened['previous_model']} → {opened['model']} "
+                      "(the active provider in Settings › AI does not serve the old one)[/yellow]")
 
-        env = {"AIDA_KEEP_SHELL": "1"}
-        if yes:
-            env["AIDA_SKIP_PERMISSIONS"] = "1"
-        if permission_mode:
-            env["AIDA_PERMISSION_MODE"] = permission_mode
-        if model or os.getenv("AIDA_MODEL"):
-            env["AIDA_MODEL"] = model or os.getenv("AIDA_MODEL")
-        env_args = [arg for k, v in env.items() for arg in ("-e", f"{k}={v}")]
-        claude_args = (["--resume", session_id] if held["resume"] else ["--session-id", session_id])
-        _docker("exec", "-u", AGENT_USER, "-w", container_path, container,
-                "tmux", "new-session", "-d", "-s", AGENT_TMUX_SESSION,
-                "-n", assessment_name[:30], *env_args,
-                "aida-claude", *claude_args, *prompt)
-        console.print(f"[green]✓[/green] Claude started in [cyan]{container}[/cyan] "
-                      f"[dim]({'resuming' if held['resume'] else 'new'} session {session_id[:8]}, "
-                      f"{'no permission prompts' if yes else 'permission prompts on'}; "
-                      "the web console shows it in the terminal)[/dim]")
-    elif yes or model or permission_mode or prompt or preprompt:
-        console.print("[yellow]⚠ Claude is already running in this container — options ignored. "
-                      "Use --new to restart it.[/yellow]")
+    session_dir = f"{AGENT_HOME}/sessions/{session_id}"
+    system_prompt = (fetch_agent_system_prompt(preprompt, assessment_id, backend_url, token)
+                     if preprompt else opened["system_prompt"])
+    _write_agent_file(container, f"{session_dir}/system-prompt.md", system_prompt)
+    # The token goes through a private file, never through a command line.
+    _write_agent_file(container, f"{session_dir}/terminal.env", _env_file(opened["env"]))
+    # The workers the lead may launch (aida-claude passes them with --agents).
+    _write_agent_file(container, f"{session_dir}/agents.json", json.dumps(opened.get("agents") or {}))
 
-    # 5. Attach; give the session back to the web when Claude's tmux session ends.
+    env = {"AIDA_KEEP_SHELL": "1", "AIDA_SESSION_DIR": session_dir, "AIDA_SESSION_ID": session_id}
+    if permission_mode:
+        env["AIDA_PERMISSION_MODE"] = permission_mode
+    elif not ask:
+        env["AIDA_SKIP_PERMISSIONS"] = "1"
+    env_args = [arg for k, v in env.items() for arg in ("-e", f"{k}={v}")]
+    claude_args = ["--resume", session_id] if opened["resume"] else ["--session-id", session_id]
+    _docker("exec", "-u", AGENT_USER, "-w", container_path, container,
+            "tmux", "new-session", "-d", "-s", tmux_name, "-n", (opened.get("title") or "claude")[:30],
+            *env_args, "aida-claude", *claude_args, *prompt)
+    console.print(f"[green]✓[/green] Claude started in [cyan]{container}[/cyan] "
+                  f"[dim]({'resuming' if opened['resume'] else 'new'} session "
+                  f"{opened.get('title') or ''} {session_id[:8]}, {opened['model']}, "
+                  f"{_context_label(opened)}, "
+                  f"{'permission prompts on' if ask or permission_mode else 'no permission prompts'})[/dim]")
+    _attach(container, tmux_name, session_id, backend_url, token, base, assessment_name)
+
+
+def _context_label(opened: dict) -> str:
+    """'1M context', '128K context (detected)'..."""
+    tokens = opened.get("context_window")
+    if not tokens:
+        return "context window unknown"
+    size = (f"{tokens // 1_000_000}M" if tokens % 1_000_000 == 0
+            else f"{tokens // 1000}K" if tokens % 1000 == 0 else f"{tokens:,}")
+    return f"{size} context" + (" (detected)" if opened.get("context_source") in ("family", "default") else "")
+
+
+def _attach(container: str, tmux_name: str, session_id: str, backend_url: str, token: str,
+            base: str, assessment_name: str) -> None:
+    """Attach to the session's tmux; once it has ended, revoke its gateway token."""
     attach = ["docker", "exec", "-it", "-u", AGENT_USER, container,
-              "tmux", "attach-session", "-t", AGENT_TMUX_SESSION]
+              "tmux", "attach-session", "-t", f"={tmux_name}"]
     if not sys.stdin.isatty():
-        console.print(f"Attach with: [cyan]{' '.join(attach)}[/cyan]")
-        console.print(f"[dim]The terminal holds the session until its tmux session ends, or until "
-                      f"Take back in the web console. `aida run \"{assessment_name}\"` re-attaches.[/dim]\n")
+        console.print(f"Attach with: [cyan]{' '.join(attach)}[/cyan]\n")
         return
     console.print("[dim]Attaching… detach with Ctrl-b d (Claude keeps running)[/dim]\n")
     subprocess.call(attach)
-    if _tmux_running(container):
-        console.print(f"\n[dim]Detached: Claude keeps running and holds the session. "
-                      f"`aida run \"{assessment_name}\"` re-attaches; Take back in the web console "
-                      "stops it.[/dim]\n")
+    if _tmux_alive(container, tmux_name):
+        console.print(f"\n[dim]Detached: Claude keeps running. `aida run \"{assessment_name}\" "
+                      f"--session {session_id[:8]}` re-attaches.[/dim]\n")
         return
     try:
-        _agent_api("DELETE", backend_url, token, release_path, timeout=60.0)
-        console.print("\n[green]✓[/green] Session handed back to the web console\n")
+        _agent_api("DELETE", backend_url, token, f"{base}/sessions/{session_id}/terminal", timeout=30.0)
     except AgentApiError as exc:
-        console.print(f"\n[yellow]⚠ Could not hand the session back to the web console: {exc.message}. "
-                      "Use Take back there.[/yellow]\n")
+        console.print(f"[yellow]⚠ Could not close the session: {exc.message}[/yellow]")
+    console.print(f"\n[green]✓[/green] Session {session_id[:8]} closed. `aida run \"{assessment_name}\" "
+                  f"--session {session_id[:8]}` resumes it.\n")
 
 
-def _pick_session(wanted: str, backend_url: str, token: str, base: str, assessment_name: str) -> str:
-    """The web console's session whose id is, or starts with, ``wanted``."""
+def _list_sessions(backend_url: str, token: str, base: str, assessment_name: str) -> list:
     try:
         listed = _agent_api("GET", backend_url, token, f"{base}/sessions")
     except AgentApiError as exc:
         _agent_api_failure(exc, assessment_name)
-    ids = [s["id"] for s in listed.get("sessions") or [] if isinstance(s.get("id"), str)]
-    if wanted in ids:
-        return wanted
-    matches = [i for i in ids if i.startswith(wanted)]
+    return [s for s in listed.get("sessions") or [] if isinstance(s.get("id"), str)]
+
+
+def _match_session(wanted: str, sessions: list) -> dict:
+    """The session whose id is, or starts with, ``wanted``."""
+    exact = [s for s in sessions if s["id"] == wanted]
+    matches = exact or [s for s in sessions if s["id"].startswith(wanted)]
     if len(matches) == 1:
         return matches[0]
     what = "matches several sessions" if matches else "is not a session of this assessment"
     console.print(f"[red]✗ {wanted} {what}.[/red] Its sessions: "
-                  f"{', '.join(i[:8] for i in ids) or 'none'}\n")
+                  f"{', '.join(s['id'][:8] for s in sessions) or 'none'}\n")
     sys.exit(1)
+
+
+def _choose_session(sessions: list, running: set, assessment_name: str) -> Optional[dict]:
+    """Ask which session to open; None for a new one. Without a terminal: the
+    latest running session, else a new one."""
+    live = [s for s in sessions if s["tmux"] in running]
+    if not sessions:
+        return None
+    if not sys.stdin.isatty():
+        return live[0] if live else None
+    table = Table(box=box.SIMPLE, title=f"Sessions of {assessment_name}", title_justify="left")
+    for col in ("#", "Session", "Model", "Status", "Last active"):
+        table.add_column(col)
+    shown = sessions[:15]
+    for i, s in enumerate(shown, 1):
+        when = (s.get("updated_at") or s.get("started_at") or "")[:16].replace("T", " ")
+        status = "[green]running[/green]" if s["tmux"] in running else "[dim]stopped[/dim]"
+        table.add_row(str(i), f"{s['title'] or ''} [dim]{s['id'][:8]}[/dim]", s.get("model") or "",
+                      status, when)
+    table.add_row("n", "New session", "", "", "")
+    console.print(table)
+    default = str(shown.index(live[0]) + 1) if live else "n"
+    choices = [str(i) for i in range(1, len(shown) + 1)] + ["n"]
+    answer = click.prompt("Open", type=click.Choice(choices), default=default, show_choices=False)
+    return None if answer == "n" else shown[int(answer) - 1]
 
 
 @agent_cli.command("shell")
@@ -1718,11 +1795,11 @@ def agent_stop(assessment):
 @click.argument("assessment")
 @click.option("-f", "--force", is_flag=True, help="Don't ask for confirmation")
 def agent_rm(assessment, force):
-    """Remove ASSESSMENT's agent container, network and Claude login (the workspace is kept)."""
+    """Remove ASSESSMENT's agent container, network and Claude settings (the workspace is kept)."""
     container = _find_agent_container(assessment)
     if not force and not click.confirm(
         f"Remove {container}? Workspace files stay on disk; tools installed in the container, "
-        "and its Claude login and conversations, are lost"
+        "and its Claude settings and conversations, are lost"
     ):
         return
     _container_request(assessment, remove=True)

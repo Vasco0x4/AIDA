@@ -66,15 +66,13 @@ def _assessment(db: Session, assessment_id: int) -> Assessment:
 
 def _workspace(assessment: Assessment) -> str:
     """The workspace path inside the containers (/workspace/<name>)."""
-    if settings.DEPLOYMENT_MODE == "localhost":
-        raise _error(503, "container_unavailable",
-                     "Agent containers need container mode (this install runs commands on the host)",
-                     reason="localhost_mode")
     container = assessment.container_name or ""
     if container.startswith("exegol-"):
         raise _error(503, "container_unavailable",
-                     f"This assessment's workspace is in the Exegol container {container}: "
-                     "web agents only use AIDA's workspaces (~/.aida/workspaces)",
+                     f"This assessment's workspace is in the Exegol container {container}: the "
+                     "agent works in AIDA's own workspaces (~/.aida/workspaces). Move the assessment "
+                     "to aida-pentest first: click the container name on its page (the files "
+                     "already in Exegol are not copied)",
                      reason="exegol_workspace")
     if assessment.workspace_path:
         return assessment.workspace_path

@@ -1,0 +1,57 @@
+#!/usr/bin/python3 -I
+"""
+aida-agent-init: the agent container's main process.
+
+It writes ~/.aida/mcp.json (0600), the AIDA MCP server over HTTP with the
+container's agent key, then keeps the container up: Claude Code runs in tmux
+sessions that `aida run` starts with `docker exec`, and the backend's
+execute() tool also uses `docker exec`. Without AIDA_BACKEND_URL or
+AIDA_AGENT_KEY it only keeps the container up.
+"""
+import json
+import os
+import signal
+import sys
+import tempfile
+from pathlib import Path
+
+
+def write_private(path: Path, content: str) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def main() -> int:
+    backend = (os.environ.get("AIDA_BACKEND_URL") or "").strip().rstrip("/")
+    key = (os.environ.get("AIDA_AGENT_KEY") or "").strip()
+    if backend and key:
+        config = {"mcpServers": {"aida-mcp": {
+            "type": "http", "url": backend + "/mcp",
+            "headers": {"Authorization": f"Bearer {key}"},
+        }}}
+        try:
+            write_private(Path.home() / ".aida" / "mcp.json", json.dumps(config, indent=2) + "\n")
+        except OSError as exc:
+            print(f"aida-agent-init: could not write ~/.aida/mcp.json: {exc}", file=sys.stderr)
+    else:
+        print("aida-agent-init: AIDA_BACKEND_URL or AIDA_AGENT_KEY is not set: no MCP server",
+              file=sys.stderr)
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: sys.exit(0))
+    while True:
+        signal.pause()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

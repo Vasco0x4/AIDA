@@ -54,7 +54,7 @@ export const openFolderOnHost = async (path) => {
         return response.data;
     } catch (error) {
         if (error.code === 'ECONNREFUSED' || error.code === 'ERR_NETWORK') {
-            throw new Error('Host helper not running. Start it with: python3 tools/helper.py');
+            throw new Error('The AIDA helper is not running: run `aida restart` on the AIDA machine.');
         }
         throw error;
     }
@@ -97,9 +97,9 @@ export const shellQuote = (value) => {
  *   agent — Claude Code inside the assessment's own container (`aida run`)
  *   cli   — an AI CLI installed on this machine (`aida --assessment`)
  */
-export const launchCommand = (assessmentName, mode = 'agent', sessionId = null) => (
+export const launchCommand = (assessmentName, mode = 'agent') => (
     mode === 'agent'
-        ? `aida run ${shellQuote(assessmentName)}${sessionId ? ` --session ${sessionId}` : ''}`
+        ? `aida run ${shellQuote(assessmentName)}`
         : `aida --assessment ${shellQuote(assessmentName)}`
 );
 
@@ -111,16 +111,11 @@ export const launchCommand = (assessmentName, mode = 'agent', sessionId = null) 
  * @param {'agent'|'cli'} [mode='cli']
  * @returns {Promise<{success: boolean, error?: string}>}
  */
-export const launchAidaOnHost = async (assessmentName, mode = 'cli', sessionId = null) => {
-    // sessionId (agent mode): that session of the web console (`aida run --session`).
+export const launchAidaOnHost = async (assessmentName, mode = 'cli') => {
     const body = { assessment_name: assessmentName, mode };
-    if (sessionId && mode === 'agent') body.session_id = sessionId;
     const response = await postToHelper('/launch', body, 5000);
     return response.data;
 };
-
-/** Open a terminal running `aida run "<assessment>"` (sandboxed agent). */
-export const launchAgentOnHost = (assessmentName) => launchAidaOnHost(assessmentName, 'agent');
 
 // Backward-compat alias — old code still imports under the previous name
 export const isFolderOpenerAvailable = isHostHelperAvailable;
@@ -129,7 +124,6 @@ export default {
     openFolderOnHost,
     isHostHelperAvailable,
     launchAidaOnHost,
-    launchAgentOnHost,
     canLaunchOnHost,
     launchCommand,
 };

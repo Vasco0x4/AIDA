@@ -1,25 +1,22 @@
 """
-The LLM side of a session: model check, gateway token, environment, budget.
+The LLM side of a session: model check, gateway token, environment.
 
-A session gets its own gateway token (phase 1a), minted when it starts and
-revoked when it stops; minting revokes the assessment's other tokens (one
-container, one session at a time). The token and the model slots travel in
-``session.start`` (or in the terminal route's answer), never in the
-container's configuration.
+A session gets its own gateway token, minted when its terminal opens and
+revoked when it ends. The token and the model slots travel in the terminal
+route's answer (~/.aida/sessions/<id>/terminal.env in the container), never
+in the container's configuration.
 """
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from decimal import Decimal
 from typing import Dict, List, Optional, Tuple
 
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from config import settings
-from models.llm import LlmAssessmentPolicy, LlmGatewayToken, LlmProvider, LlmUsage
+from models.llm import LlmGatewayToken, LlmProvider
+from services.llm import context
 from services.llm.policy import (
-    assessment_spend, budget_exceeded, effective_policy, get_provider, get_settings, mint_token,
-    model_allowed,
+    effective_policy, get_provider, get_settings, mint_token, model_allowed,
 )
 from utils.logger import get_logger
 
@@ -39,7 +36,6 @@ class ModelChoice:
     model: str
     allowed: List[str]
     provider: LlmProvider
-    small_model: str  # Claude Code's "haiku" slot (background work)
 
 
 def active_provider(db: Session) -> Optional[LlmProvider]:
@@ -55,12 +51,13 @@ def choose_model(db: Session, assessment_id: int, requested: Optional[str]) -> M
     policy = effective_policy(db, assessment_id, provider, get_settings(db))
     allowed = policy.allowed_models
     model = (requested or "").strip() or provider.agent_model or (allowed[0] if allowed else "")
-    if not model or not model_allowed(model, allowed):
+    if not model:
+        raise ModelRefused("No model is chosen for the agents yet: pick the agents model in "
+                           "Settings > AI (or connect the AI from the dashboard's guide).")
+    if not model_allowed(model, allowed):
         raise ModelRefused(f"Model {model or '(none)'} is not allowed for this assessment "
                            f"(allowed: {', '.join(allowed) or 'none'}).")
-    small = provider.retest_model if provider.retest_model and model_allowed(
-        provider.retest_model, allowed) else model
-    return ModelChoice(model=model, allowed=allowed, provider=provider, small_model=small)
+    return ModelChoice(model=model, allowed=allowed, provider=provider)
 
 
 def model_is_allowed(db: Session, assessment_id: int, model: str) -> bool:
@@ -71,20 +68,29 @@ def model_is_allowed(db: Session, assessment_id: int, model: str) -> bool:
         return False
 
 
-def session_env(choice: ModelChoice, token: str, model: Optional[str] = None) -> Dict[str, str]:
-    """Environment of the Claude Code process of a session (see phase-1a note)."""
+def context_override(choice: ModelChoice, requested: Optional[int] = None) -> Optional[int]:
+    """The window set for this launch, else for the provider (Settings > AI)."""
+    return requested or getattr(choice.provider, "context_window", None) or None
+
+
+def session_env(choice: ModelChoice, token: str, model: Optional[str] = None,
+                context_window: Optional[int] = None) -> Dict[str, str]:
+    """Environment of the Claude Code process of a session.
+
+    ``context_window``: the window set for the model, if any (else detected).
+    """
     model = model or choice.model
     env = {
         "ANTHROPIC_BASE_URL": settings.AGENT_BACKEND_URL.rstrip("/") + "/llm",
         "ANTHROPIC_AUTH_TOKEN": token,
         "ANTHROPIC_API_KEY": "",
-        # Every slot: a forgotten one would send a Claude model name to the provider.
-        "ANTHROPIC_MODEL": model,
-        "ANTHROPIC_DEFAULT_OPUS_MODEL": model,
-        "ANTHROPIC_DEFAULT_SONNET_MODEL": model,
-        "ANTHROPIC_DEFAULT_FABLE_MODEL": model,
-        "ANTHROPIC_DEFAULT_HAIKU_MODEL": choice.small_model,
-        "CLAUDE_CODE_SUBAGENT_MODEL": model,
+        # Every model slot gets the session's model: the lead, the workers,
+        # compaction and Claude Code's small background calls all use it. A
+        # forgotten slot would send a model name the provider does not serve.
+        **context.claude_code_env(model, context_window),
+        # After an API refusal Claude Code retries on a hardcoded Anthropic model
+        # and stays on it for the rest of the session: one the provider does not serve.
+        "CLAUDE_CODE_NO_MODEL_FALLBACK": "1",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         # The meter then records request_class (main, subagent...).
         "CLAUDE_CODE_GATEWAY_HINT_HEADERS": "1",
@@ -124,36 +130,3 @@ def revoke_token(db: Session, token_id: Optional[int]) -> bool:
     logger.info("Agent session gateway token revoked", assessment_id=row.assessment_id,
                 token_id=row.id)
     return True
-
-
-def set_budget(db: Session, assessment_id: int, budget_usd: float) -> None:
-    """The assessment's hard budget at the gateway (Settings > AI, per assessment)."""
-    row = db.get(LlmAssessmentPolicy, assessment_id)
-    if row is None:
-        row = LlmAssessmentPolicy(assessment_id=assessment_id)
-        db.add(row)
-    row.budget_usd = Decimal(str(budget_usd))
-
-
-def budget_refusal(db: Session, assessment_id: int) -> Optional[str]:
-    policy = effective_policy(db, assessment_id, active_provider(db), get_settings(db))
-    return budget_exceeded(policy, assessment_spend(db, assessment_id))
-
-
-def budget_view(db: Session, assessment_id: int) -> dict:
-    """The gateway's meter for the assessment (GET .../agent/session ``budget``)."""
-    policy = effective_policy(db, assessment_id, active_provider(db), get_settings(db))
-    spend = assessment_spend(db, assessment_id)
-    tokens = (LlmUsage.input_tokens + LlmUsage.output_tokens
-              + LlmUsage.cache_creation_input_tokens + LlmUsage.cache_read_input_tokens)
-    total = db.query(func.coalesce(func.sum(tokens), 0)).filter(
-        LlmUsage.assessment_id == assessment_id).scalar()
-    return {
-        "spent_usd": float(spend.usd),
-        "cap_usd": float(policy.budget_usd) if policy.budget_usd is not None else None,
-        # Tokens at an unknown price: they count against cap_tokens.
-        "tokens": spend.unpriced_tokens,
-        "cap_tokens": policy.budget_tokens,
-        "total_tokens": int(total or 0),
-        "calls": spend.calls,
-    }

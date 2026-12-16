@@ -30,7 +30,8 @@ privileged container, mount the host or exec into aida-runner. In detail:
 - A target must be named like the backend's pentest containers
   (CONTAINER_PREFIX_FILTER, plus DEFAULT_CONTAINER_NAME) and must not mount
   the Docker socket or the host's root. Agent containers (label
-  aida.sandbox) can be exec'd into but only aida-runner starts them.
+  aida.sandbox) can be exec'd into, as their own user only (never root),
+  but only aida-runner starts them.
 - Exec and start bodies are parsed and rebuilt: only the known fields are
   forwarded, `Privileged` must be false. Duplicate keys are refused.
 - /exec/{id}/... only for the exec instances created through this proxy.
@@ -90,6 +91,10 @@ QUERY = {
     "inspect": {"size"},
     "exec_resize": {"h", "w"},
 }
+
+# The only exec users an agent container accepts: its image's default (empty)
+# or the same user named. Root would get past the agent's sandbox.
+AGENT_EXEC_USERS = ("", "aida")
 
 # Exec bodies: field -> type. Anything else is dropped, never forwarded.
 EXEC_CREATE_FIELDS = {
@@ -577,6 +582,10 @@ class DockerProxy:
         if op == "exec_create":
             body = rebuild_body(req.body, EXEC_CREATE_FIELDS, "exec")
             container, _ = self._resolve(req, groups, op)
+            labels = (container.get("Config") or {}).get("Labels") or {}
+            if "aida.sandbox" in labels and json.loads(body).get("User", "") not in AGENT_EXEC_USERS:
+                raise Refused(403, "aida-docker-proxy: an agent container only runs commands "
+                                   "as its own user")
             resp = upstream_call(self.cfg, "POST", f"{version}/containers/{container['Id']}/exec",
                                  body=body, user_agent=agent)
             if resp.status == 201:

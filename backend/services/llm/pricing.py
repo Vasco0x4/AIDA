@@ -100,6 +100,7 @@ def anthropic_price(model: Optional[str]) -> Optional[Price]:
     m = normalize_model(model)
     if not m:
         return None
+    m = re.sub(r"^(vertex_ai|bedrock|bedrock_converse)/", "", m)  # LiteLLM: vertex_ai/claude-opus-4-7
     m = m.split("@", 1)[0]                       # Vertex: claude-opus-4-5@20251101
     if "anthropic." in m:                        # Bedrock: us.anthropic.claude-...
         m = m.split("anthropic.", 1)[1]

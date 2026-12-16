@@ -31,8 +31,6 @@ os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ.setdefault("SECRET_KEY", "tests-only-secret-key-0123456789abcdef")
 os.environ["LOG_FILE_ENABLED"] = "false"
 os.environ["LOG_CONSOLE_ENABLED"] = "false"
-# The MCP service would otherwise look for pentest containers with `docker ps`.
-os.environ["AIDA_DEPLOYMENT_MODE"] = "localhost"
 os.environ.pop("AIDA_TOKEN", None)
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -166,7 +164,7 @@ class Factory:
         if active:
             settings = self.db.get(LlmSettings, 1)
             if settings is None:
-                settings = LlmSettings(id=1, default_budget_usd=10, default_budget_tokens=20_000_000)
+                settings = LlmSettings(id=1)
                 self.db.add(settings)
             settings.active_provider = kind
         self.db.commit()
@@ -235,40 +233,3 @@ def fake_provider():
     llm_http.set_upstream_transport(httpx.MockTransport(provider.handler))
     yield provider
     llm_http.set_upstream_transport(None)
-
-
-# --- aida-agentd ------------------------------------------------------------------
-
-
-@pytest.fixture(scope="session")
-def agentd_server(_schema):
-    """The backend served by a real uvicorn: WebSockets, timers and the hub
-    live in its own event loop (see agentd_support.py)."""
-    from agentd_support import BackendServer
-
-    server = BackendServer().start()
-    yield server
-    server.stop()
-
-
-@pytest.fixture
-def backend(agentd_server):
-    """agentd_server with a fake container provider and a clean agentd state."""
-    from agentd_support import FakeContainers
-    from services.agentd import auth as agent_auth
-    from services.agentd import containers
-    from services.agentd.approvals import approvals
-    from services.agentd.hub import hub
-
-    fake = FakeContainers()
-    containers.set_agent_containers(fake)
-    agentd_server.containers = fake
-    yield agentd_server
-    agentd_server.call(approvals.shutdown())
-    agentd_server.call(hub.close_all())
-    # Let the server finish the disconnections (they read the database).
-    import time
-    time.sleep(0.3)
-    hub.live.clear()
-    agent_auth.clear_cache()
-    containers.set_agent_containers(containers.RunnerAgentContainers())

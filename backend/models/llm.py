@@ -40,6 +40,9 @@ class LlmProvider(Base):
     assistant_model = Column(String(200), nullable=True)
     agent_model = Column(String(200), nullable=True)
     retest_model = Column(String(200), nullable=True)
+    # The agent model's context window in tokens (Settings > AI); NULL:
+    # detected from the model's name (services/llm/context.py).
+    context_window = Column(Integer, nullable=True)
     # {model: {"input": $/MTok, "output": $/MTok, "cache_read"?: ..., "cache_write"?: ...}}
     manual_prices = Column(JSONB, nullable=False, default=dict)
     # Set by the compatibility test. False: /v1/messages/count_tokens answers
@@ -52,24 +55,14 @@ class LlmProvider(Base):
 
 
 class LlmSettings(Base):
-    """Single row (id=1): which provider is active and the default budgets."""
+    """Single row (id=1): which provider is active."""
 
     __tablename__ = "llm_settings"
 
     id = Column(Integer, primary_key=True)
     active_provider = Column(String(20), nullable=True)
-    # Applied to every assessment without its own policy.
-    default_budget_usd = Column(Numeric(12, 4), nullable=False, default=10)
-    # Hard cap on tokens whose price is unknown (custom or DeepInfra models
-    # without a manual price).
-    default_budget_tokens = Column(BigInteger, nullable=False, default=20_000_000)
     # Workers a session's lead may run at once (services/agentd/agents.py).
     max_workers = Column(Integer, nullable=False, default=3, server_default="3")
-    # Sessions of an assessment running at once (services/agentd/sessions.py).
-    max_sessions = Column(Integer, nullable=False, default=2, server_default="2")
-    # The model's context window, in tokens; NULL: from the table of
-    # services/agentd/metrics.py.
-    context_window = Column(Integer, nullable=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
@@ -83,8 +76,6 @@ class LlmAssessmentPolicy(Base):
     )
     # None: the active provider's agent and retest models.
     allowed_models = Column(JSONB, nullable=True)
-    budget_usd = Column(Numeric(12, 4), nullable=True)
-    budget_tokens = Column(BigInteger, nullable=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
