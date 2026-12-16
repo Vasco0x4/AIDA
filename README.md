@@ -22,7 +22,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/License-AGPL_v3-blue" alt="License">
   <img src="https://img.shields.io/badge/Agent-Autonomous-red" alt="Autonomous">
-  <img src="https://img.shields.io/badge/Models-Claude%20%7C%20Gemini%20%7C%20GPT%20%7C%20Any-green" alt="Models">
+  <img src="https://img.shields.io/badge/Claude%20Code-Anthropic--compatible%20models-green" alt="Claude Code, Anthropic-compatible models">
   <img src="https://img.shields.io/badge/Version-1.1.0-purple" alt="Version">
   <a href="https://github.com/Vasco0x4/AIDA/stargazers"><img src="https://img.shields.io/github/stars/Vasco0x4/AIDA?style=flat&label=Stars&color=gold" alt="GitHub Stars"></a>
   <a href="https://discord.gg/RVJTWtkVA2"><img src="https://img.shields.io/badge/Discord-Join%20Community-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
@@ -30,9 +30,10 @@
 
 ---
 
-AIDA turns any LLM into an autonomous pentester capable of assessing web
-applications, APIs, and infrastructure. The agent reasons, understands
-application logic, executes commands in an isolated container,
+AIDA runs Claude Code as an autonomous pentester for web applications, APIs,
+and infrastructure. The model goes through AIDA's LLM gateway: Claude, or
+another model behind an Anthropic-compatible endpoint. The agent reasons,
+understands application logic, executes commands in an isolated container,
 and documents every finding with the commands used.
 
 ---
@@ -63,8 +64,9 @@ Claude + AIDA isn't just talk. It produces results that end up in CVE databases.
 AIDA was built to give your AI everything a pentester needs to work.
 
 **A fully equipped execution environment.**
-A Docker container loaded with Linux pentesting tools — nmap, sqlmap, ffuf,
-nuclei, and anything else it needs. If a tool is missing, the agent installs it.
+Each assessment gets its own Docker container loaded with Linux pentesting
+tools — nmap, sqlmap, ffuf, nuclei, and more. If a Python tool is missing,
+the agent installs it with `pip install --user`.
 
 **Custom exploitation via Python.**
 The agent generates and executes Python scripts on the fly — custom payloads,
@@ -94,7 +96,7 @@ Your expertise stays where it matters. The grunt work runs on its own.
 
 ## Quick Start
 
-**You need:** Docker ([Docker Desktop](https://www.docker.com/products/docker-desktop/) or [OrbStack](https://orbstack.dev) on macOS) and git.
+**You need:** Docker ([Docker Desktop](https://www.docker.com/products/docker-desktop/) or [OrbStack](https://orbstack.dev) on macOS), git and Python 3.10+ (Debian/Ubuntu/Kali: `sudo apt install python3 python3-venv`).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Vasco0x4/AIDA/main/install.sh | bash
@@ -102,48 +104,57 @@ curl -fsSL https://raw.githubusercontent.com/Vasco0x4/AIDA/main/install.sh | bas
 
 Then open **https://localhost:31337**, continue past the self-signed certificate warning, and create your admin account with the **setup code** shown in the terminal. Other machines on your network use `https://<your-ip>:31337`.
 
+The dashboard then shows a **Get started** guide, three steps:
+
+1. **Connect your AI**: pick Anthropic, OpenRouter or DeepInfra, paste your API key, click **Connect**. AIDA checks the key and picks the model.
+2. **Create your first assessment**: a template (web app, API, AI chatbot...), a name, the target you are allowed to test.
+3. **Launch the agent**: **Open in terminal** opens a terminal with Claude Code working on it.
+
 ### Launch the Agent
 
-Create an assessment in the web UI, then:
+Once your AI is connected (the guide, or **Settings › AI** for every option), open an assessment and click **Open in terminal**: Claude Code runs inside the assessment's own container (it only sees that assessment), in a terminal on the AIDA machine. Or from a terminal on the AIDA machine:
 
 ```bash
-# Claude Code runs inside the assessment's own container — needs only Docker (preview)
+# Claude Code inside the assessment's own container — one per assessment, side by side
 aida run "target-corp"
-
-# Or use an AI CLI installed on this machine: Claude Code (default), Codex, Kimi, Qwen
-aida --assessment "target-corp"
-aida --assessment "target-corp" --cli codex
 ```
 
-`aida stop` · `aida update` · `aida status` · `aida doctor` when something is off.
+On the AIDA machine no password is asked. The model goes through AIDA's gateway, so the container never holds your provider key. Each session runs in its own tmux session: detach with `Ctrl-b d`, the agent keeps working, and `aida run` re-attaches.
+
+`aida stop` · `aida update` · `aida status` · `aida doctor` when something is off · `aida reset-password` if you are locked out.
 
 ### Define Your Scope
 
+The assessment is already loaded for the agent. Give it the task:
+
 ```
-Load assessment 'target-corp' and start the pentest on https://example.com
+Start the pentest on https://example.com
 Scope: all subdomains, authentication flows, API endpoints
 Exclude: brute-force on /login
 ```
 
-> Full setup for all AI clients → [INSTALLATION.md](Docs/INSTALLATION.md)
+The lead agent splits the work into missions and runs worker subagents in parallel.
+
+> Full setup → [INSTALLATION.md](Docs/INSTALLATION.md)
+
+### Test an AI Chatbot
+
+The **AI Chatbot** template runs an LLM red-team on a chatbot you are allowed to test: put its URL as the target, launch the agent, and it probes prompt injection, data leaks and policy bypasses. Every message sent and every reply is logged and numbered, so each finding cites the exact exchange. To try it safely first, run the fictional demo bot in [`tools/demo-chatbot`](tools/demo-chatbot/README.md).
 
 ---
 
 ## Supported Models
 
-AIDA is model-agnostic. Any LLM with tool-calling support works.
+The agent is Claude Code. It reaches the model through AIDA's LLM gateway, which speaks the Anthropic Messages format. Connect a provider in the dashboard's **Get started** guide or in **Settings › AI**:
 
-| Client | Setup |
-|--------|-------|
-| **Claude Code** | `python3 aida.py` (automatic) |
-| **OpenAI Codex CLI** | `python3 aida.py --cli codex` (automatic) |
-| **Kimi Code CLI** | `python3 aida.py` (automatic) |
-| **External API** (OpenAI-compatible) | `python3 aida.py --base-url` |
-| **Claude Desktop** | MCP config |
-| **ChatGPT Desktop** | MCP config |
-| **Gemini CLI** | MCP config |
+| Provider | Models |
+|----------|--------|
+| **Anthropic** (recommended) | Claude |
+| **OpenRouter** | Claude; other models are marked experimental |
+| **DeepInfra** | GLM, Kimi, DeepSeek...: experimental |
+| **Custom** | Any Anthropic-compatible endpoint, e.g. LiteLLM or a proxy: the route for Vertex AI, Bedrock, or OpenAI and Gemini models |
 
-The smarter the model, the deeper the engagement. Swap models without changing anything else.
+The container never holds your provider key. Usage is shown in **Settings › AI**. The smarter the model, the deeper the engagement.
 
 ---
 
@@ -151,7 +162,7 @@ The smarter the model, the deeper the engagement. Swap models without changing a
 
 | Tool | |
 |------|-|
-| `execute()` | Run any command in the pentesting container |
+| `execute()` | Run any command in the assessment's container (Claude's own Bash runs there too) |
 | `scan()` | nmap, gobuster, ffuf, nikto, dirb |
 | `subdomain_enum()` | Subdomain discovery |
 | `ssl_analysis()` | TLS/SSL audit |
@@ -160,14 +171,25 @@ The smarter the model, the deeper the engagement. Swap models without changing a
 | `http_request()` | HTTP client with credential auto-substitution |
 | `add_card()` | Log a finding — CVSS 4.0 auto-scored |
 | `credentials_add()` | Store credentials, auto-injected via `{{PLACEHOLDER}}` |
+| `chatbot_send()` | Talk to a target chatbot, every turn logged and numbered (AI Chatbot assessments) |
+| `update_asvs_requirement()` | Record a PASS / FAIL / NA verdict on an OWASP ASVS requirement |
 
-Built-in `aida-pentest` container (~2 GB, starts automatically). Plug in [Exegol](https://github.com/ThePorgs/Exegol) for 400+ tools — switchable anytime from the dashboard.
+Each assessment's container is built on AIDA's `aida-pentest` image (~2 GB) with Claude Code added. For a missing system tool, add it to `agent/Dockerfile`, then run `aida run "<assessment>" --rebuild --recreate`.
 
 > Full reference → [MCP_TOOLS.md](Docs/MCP_TOOLS.md)
 
 ---
 
-## What's New in v1.1.0
+## What's New
+
+- **Claude Code in each assessment's container** — **Open in terminal** or `aida run`; nothing runs on your host
+- **Lead agent and workers** — the lead splits the assessment into missions and runs worker subagents in parallel
+- **LLM gateway** — Anthropic, OpenRouter, DeepInfra or any Anthropic-compatible endpoint; the container never holds your key; usage in Settings › AI
+- **Get started guide** — on the dashboard after the first login: connect your AI, create an assessment, launch the agent
+- **AI Chatbot template** — LLM red-team on a chatbot, every exchange logged and numbered
+- **No password on the AIDA machine** — `aida run` signs in through the backend container (`AIDA_NO_LOCAL_AUTH=1` turns it off)
+
+### v1.1.0
 
 - **Authentication** — JWT, admin/user roles, first-run setup wizard
 - **PDF reports** — one-click export per assessment
@@ -178,7 +200,7 @@ Built-in `aida-pentest` container (~2 GB, starts automatically). Plug in [Exegol
 - **`aida-pentest` container** — lightweight built-in environment, no Exegol required
 - **`python_exec` + `http_request`** — advanced execution tools
 - **Cross-assessment findings view** — aggregate and filter findings across all engagements
-- **Security hardening** — Docker socket proxy, path traversal prevention, localhost-only DB
+- **Security hardening** — allowlisted Docker API (exec in the pentest containers, no container creation), path traversal prevention, database without a network port and with a random password
 
 > !! Run locally or on your LAN. Do not expose the dashboard to the public. !!
 
@@ -188,9 +210,10 @@ Built-in `aida-pentest` container (~2 GB, starts automatically). Plug in [Exegol
 
 | | |
 |--|--|
-| [INSTALLATION.md](Docs/INSTALLATION.md) | Full setup — all AI clients |
+| [INSTALLATION.md](Docs/INSTALLATION.md) | Full setup |
 | [USER_GUIDE.md](Docs/USER_GUIDE.md) | Platform usage guide |
 | [MCP_TOOLS.md](Docs/MCP_TOOLS.md) | Agent tool reference |
+| [RESET_PASSWORD.md](Docs/RESET_PASSWORD.md) | Locked out: `aida reset-password` |
 | [ARCHITECTURE.md](Docs/ARCHITECTURE.md) | Technical deep dive |
 
 ---
@@ -201,7 +224,6 @@ AIDA is actively developed.
 
 **Planned:**
 - OWASP testing guidelines integration
-- Multi-agent mode — specialized sub-agents per phase
 - Active Directory / internal network module
 - Enhanced CLI capabilities
 
@@ -220,7 +242,6 @@ Hacking on AIDA? `./start.sh --dev` runs it from source with hot reload — see 
 ## Credits
 
 - [Anthropic MCP](https://modelcontextprotocol.io/) — the tool-calling protocol powering agent actions
-- [Exegol](https://github.com/ThePorgs/Exegol) — supported as alternative container
 - The security community for the open-source tooling
 
 ---

@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { useParams, Link } from 'react-router-dom';
-import { Target, Server, Shield, ArrowLeft, AlertTriangle, Info, Eye, TrendingUp, Filter, FolderOpen, RefreshCw, Download, Send, Play, Copy, Check, Plus, ChevronDown } from '../components/icons';
+import { useParams, Link, useLocation } from 'react-router-dom';
+import { Target, Server, Shield, ArrowLeft, Eye, TrendingUp, Filter, FolderOpen, RefreshCw, Download, Send, Plus, ChevronDown } from '../components/icons';
 import apiClient from '../services/api';
 import workspaceService from '../services/workspaceService';
 import EditableField from '../components/common/EditableField';
@@ -12,6 +12,7 @@ import CredentialsManager from '../components/assessment/CredentialsManager';
 import ContextDocumentsPanel from '../components/assessment/ContextDocumentsPanel';
 import AttackTimeline from '../components/assessment/AttackTimeline';
 import SendReportModal from '../components/assessment/SendReportModal';
+import OpenInTerminalButton from '../components/assessment/OpenInTerminalButton';
 
 import ChangeContainerModal from '../components/workspace/ChangeContainerModal';
 import MethodologyReport from '../components/assessment/MethodologyReport';
@@ -54,12 +55,6 @@ const AssessmentDetail = () => {
   const [showPdfMenu, setShowPdfMenu] = useState(false);
   const pdfMenuRef = useRef(null);
   const [showSendReport, setShowSendReport] = useState(false);
-  const [showStartAI, setShowStartAI] = useState(false);
-  const [copiedCmd, setCopiedCmd] = useState(false);
-  const [launchingAI, setLaunchingAI] = useState(false);
-  const [launchResult, setLaunchResult] = useState(null);
-  const [showMcpNotice, setShowMcpNotice] = useState(false);
-  const startAIRef = useRef(null);
 
   // Close the PDF export menu when clicking outside it.
   useEffect(() => {
@@ -75,23 +70,23 @@ const AssessmentDetail = () => {
 
   // WebSocket connection for real-time updates
   const { subscribe } = useWebSocket(id);
+  const location = useLocation();
+
+  // Links like #card-12 or #command-history (search) land
+  // once the data is there.
+  useEffect(() => {
+    if (loading || !location.hash) return undefined;
+    const target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+    if (!target) return undefined;
+    target.scrollIntoView({ block: 'center' });
+    target.classList.add('ring-2', 'ring-primary-400', 'rounded-md');
+    const t = setTimeout(() => target.classList.remove('ring-2', 'ring-primary-400', 'rounded-md'), 2000);
+    return () => clearTimeout(t);
+  }, [loading, location.hash]);
 
   useEffect(() => {
     loadAssessment();
   }, [id]);
-
-  // Close Start AI popup on click outside
-  useEffect(() => {
-    if (!showStartAI) return;
-    const handleClickOutside = (e) => {
-      if (startAIRef.current && !startAIRef.current.contains(e.target)) {
-        setShowStartAI(false);
-        setLaunchResult(null);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [showStartAI]);
 
   // Subscribe to WebSocket events for real-time updates
   useEffect(() => {
@@ -385,7 +380,7 @@ const AssessmentDetail = () => {
   return (
     <div className="max-w-7xl mx-auto p-6 space-y-4">
       {/* Header compact */}
-      <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-700 pb-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 dark:border-neutral-700 pb-4">
         <div className="flex items-center gap-3">
           <Link
             to="/assessments"
@@ -428,7 +423,7 @@ const AssessmentDetail = () => {
             </div>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <button
             onClick={() => setShowImportModal(true)}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-neutral-700 dark:text-neutral-300 bg-neutral-50 dark:bg-neutral-700/50 border border-neutral-200 dark:border-neutral-600 hover:bg-neutral-100 dark:hover:bg-neutral-700 hover:border-neutral-300 dark:hover:border-neutral-500 rounded-md transition-colors"
@@ -437,7 +432,7 @@ const AssessmentDetail = () => {
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
             </svg>
-            <span>Import</span>
+            <span className="hidden lg:inline">Import</span>
           </button>
           <button
             onClick={handleOpenWorkspace}
@@ -448,12 +443,12 @@ const AssessmentDetail = () => {
             {openingWorkspace ? (
               <>
                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                <span>Opening...</span>
+                <span className="hidden lg:inline">Opening...</span>
               </>
             ) : (
               <>
                 <FolderOpen className="w-3.5 h-3.5" />
-                <span>Workspace</span>
+                <span className="hidden lg:inline">Workspace</span>
               </>
             )}
           </button>
@@ -468,12 +463,12 @@ const AssessmentDetail = () => {
               {exportingPdf ? (
                 <>
                   <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                  <span>Generating...</span>
+                  <span className="hidden lg:inline">Generating...</span>
                 </>
               ) : (
                 <>
                   <Download className="w-3.5 h-3.5" />
-                  <span>PDF</span>
+                  <span className="hidden lg:inline">PDF</span>
                 </>
               )}
             </button>
@@ -518,98 +513,13 @@ const AssessmentDetail = () => {
             title="Send report via Telegram, Slack, or Email"
           >
             <Send className="w-3.5 h-3.5" />
-            <span>Send</span>
+            <span className="hidden lg:inline">Send</span>
           </button>
-          <div className="relative" ref={startAIRef}>
-            <button
-              onClick={() => {
-                if (!localStorage.getItem('aida_mcp_notice_seen')) {
-                  setShowMcpNotice(true);
-                  return;
-                }
-                // Clear any stale result from a previous open so the popup
-                // always starts fresh — otherwise reopening after a success
-                // shows the old success banner with no launch button.
-                if (!showStartAI) setLaunchResult(null);
-                setShowStartAI(!showStartAI);
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-primary-600 hover:bg-primary-700 border border-primary-600 rounded-md transition-colors"
-              title="Start AI-driven scan"
-            >
-              <Play className="w-3.5 h-3.5" />
-              <span>Start AI</span>
-            </button>
-            {showStartAI && (
-              <div className="absolute right-0 top-full mt-2 w-96 bg-white dark:bg-neutral-800 rounded-lg shadow-xl border border-neutral-200 dark:border-neutral-700 p-4 z-50">
-                <h4 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 mb-3">Launch AI Scan</h4>
-
-                {launchResult?.type === 'success' ? (
-                  /* Success state — only show confirmation */
-                  <div className="flex items-center gap-2 px-3 py-2.5 rounded-lg bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-400 text-sm">
-                    <Check className="w-4 h-4 flex-shrink-0" />
-                    <span>Terminal opened with AI scan</span>
-                  </div>
-                ) : (
-                  <>
-                    {/* Launch button */}
-                    <button
-                      onClick={async () => {
-                        setLaunchingAI(true);
-                        setLaunchResult(null);
-                        try {
-                          const { launchAidaOnHost } = await import('../services/hostHelperService');
-                          const data = await launchAidaOnHost(assessment.name);
-                          setLaunchResult(data.success ? { type: 'success', text: 'Terminal opened with AI scan!' } : { type: 'error', text: data.error || 'Failed to launch' });
-                        } catch (e) {
-                          setLaunchResult({ type: 'error', text: 'Host helper not running. Use the command below instead.' });
-                        } finally {
-                          setLaunchingAI(false);
-                        }
-                      }}
-                      disabled={launchingAI}
-                      className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-primary-600 hover:bg-primary-700 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
-                    >
-                      <Play className="w-4 h-4" />
-                      {launchingAI ? 'Opening terminal...' : 'Open in Terminal'}
-                    </button>
-
-                    {launchResult?.type === 'error' && (
-                      <div className="mt-2 flex items-start gap-1.5 px-2.5 py-1.5 rounded text-xs bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-400">
-                        <AlertTriangle className="w-3 h-3 mt-0.5 flex-shrink-0" />
-                        <span>{launchResult.text}</span>
-                      </div>
-                    )}
-
-                    {/* Fallback: copy command */}
-                    <div className="mt-3 pt-3 border-t border-neutral-200 dark:border-neutral-700">
-                      <p className="text-[10px] text-neutral-500 dark:text-neutral-400 mb-1.5">Or run manually:</p>
-                      <div className="relative">
-                        <pre className="text-[11px] font-mono bg-neutral-900 text-green-400 px-3 py-2 rounded-lg overflow-x-auto">python3 aida.py -a "{assessment.name}"</pre>
-                        <button
-                          onClick={() => {
-                            navigator.clipboard.writeText(`python3 aida.py -a "${assessment.name}"`);
-                            setCopiedCmd(true);
-                            setTimeout(() => setCopiedCmd(false), 2000);
-                          }}
-                          className="absolute top-1 right-1 p-1 rounded bg-neutral-700 hover:bg-neutral-600"
-                        >
-                          {copiedCmd ? <Check className="w-3 h-3 text-green-400" /> : <Copy className="w-3 h-3 text-neutral-400" />}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="mt-2 text-[10px] text-neutral-500 dark:text-neutral-400">
-                      Commands requiring approval will appear in the <strong>Commands</strong> page.
-                    </div>
-                  </>
-                )}
-
-                <button onClick={() => { setShowStartAI(false); setLaunchResult(null); }} className="mt-3 w-full text-xs text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300">
-                  Close
-                </button>
-              </div>
-            )}
-          </div>
+          <OpenInTerminalButton
+            assessmentName={assessment.name}
+            containerName={assessment.container_name}
+            onChangeContainer={() => setShowChangeContainerModal(true)}
+          />
         </div>
       </div>
 
@@ -995,7 +905,7 @@ const AssessmentDetail = () => {
       <MethodologyReport assessmentId={parseInt(id)} />
 
       {/* Command History - Version compacte et navigable */}
-      <div className="bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg">
+      <div id="command-history" className="bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg scroll-mt-20">
         <div className="px-4 py-3 border-b border-neutral-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-900">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-gray-800 dark:text-neutral-100">Command History</h2>
@@ -1022,59 +932,6 @@ const AssessmentDetail = () => {
         />
       )}
 
-
-
-      {/* First-time MCP notice modal */}
-      {showMcpNotice && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 dark:bg-black/70 backdrop-blur-sm animate-fade-in">
-          <div className="bg-white dark:bg-neutral-800 rounded-xl shadow-strong max-w-md w-full mx-4 animate-slide-up">
-            <div className="px-6 pt-6 pb-4">
-              <div className="flex items-center gap-3 mb-4">
-                <div className="flex-shrink-0 w-10 h-10 rounded-full bg-primary-100 dark:bg-primary-900/30 flex items-center justify-center">
-                  <Info className="w-5 h-5 text-primary-600 dark:text-primary-400" />
-                </div>
-                <div>
-                  <h3 className="text-base font-semibold text-neutral-900 dark:text-neutral-100">Before you start</h3>
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400">Authentication required for AI clients</p>
-                </div>
-              </div>
-
-              <div className="space-y-3 text-sm text-neutral-700 dark:text-neutral-300">
-                <p>
-                  To connect an AI client (Claude Desktop, Cursor, Gemini, etc.) via MCP, you need to run <code className="font-mono text-xs bg-neutral-100 dark:bg-neutral-700 px-1.5 py-0.5 rounded">aida.py</code> once from your terminal first.
-                </p>
-                <p>This authenticates against the backend and caches a long-lived API key — every subsequent launch is silent.</p>
-                <div className="bg-neutral-900 rounded-lg px-4 py-3 font-mono text-xs text-green-400">
-                  python3 aida.py
-                </div>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                  Using <strong className="text-neutral-600 dark:text-neutral-300">Claude Code, Codex, Kimi, or Qwen</strong>? The launcher handles everything automatically — no extra step needed.
-                </p>
-              </div>
-            </div>
-
-            <div className="px-6 py-4 border-t border-neutral-200 dark:border-neutral-700 flex justify-end gap-3">
-              <button
-                onClick={() => setShowMcpNotice(false)}
-                className="btn btn-secondary btn-sm"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={() => {
-                  localStorage.setItem('aida_mcp_notice_seen', '1');
-                  setShowMcpNotice(false);
-                  setLaunchResult(null);
-                  setShowStartAI(true);
-                }}
-                className="btn btn-primary btn-sm"
-              >
-                Got it
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

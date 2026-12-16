@@ -13,6 +13,8 @@ import {
   Play
 } from '../components/icons';
 import CreateAssessmentModal from '../components/assessment/CreateAssessmentModal';
+import GettingStarted from '../components/onboarding/GettingStarted';
+import { useAuth } from '../contexts/AuthContext';
 import assessmentService from '../services/assessmentService';
 import apiClient from '../services/api';
 import commandService from '../services/commandService';
@@ -79,6 +81,9 @@ const Dashboard = () => {
   const [hoveredDay, setHoveredDay] = useState(null);
   const [topTools, setTopTools] = useState([]);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  // Opened from the getting-started guide: stay here for its next step.
+  const [createFromGuide, setCreateFromGuide] = useState(false);
+  const { user } = useAuth();
 
   const { subscribe } = useWebSocketContext();
   const findingsReloadTimer = useRef(null);
@@ -276,6 +281,11 @@ const Dashboard = () => {
     if (!createdAssessment?.id) return;
     
     setIsCreateModalOpen(false);
+    if (createFromGuide) {
+      setCreateFromGuide(false);
+      setAssessments((prev) => [createdAssessment, ...prev.filter((a) => a.id !== createdAssessment.id)]);
+      return;
+    }
     navigate(`/assessments/${createdAssessment.id}`);
   };
 
@@ -388,10 +398,17 @@ const Dashboard = () => {
         </div>
       </div>
 
+      {user?.role === 'admin' && (
+        <GettingStarted
+          assessments={assessments}
+          onCreateAssessment={() => { setCreateFromGuide(true); setIsCreateModalOpen(true); }}
+        />
+      )}
+
       {/* Create Assessment Modal */}
       {isCreateModalOpen && (
         <CreateAssessmentModal
-          onClose={() => setIsCreateModalOpen(false)}
+          onClose={() => { setIsCreateModalOpen(false); setCreateFromGuide(false); }}
           onSuccess={handleCreateAssessment}
         />
       )}

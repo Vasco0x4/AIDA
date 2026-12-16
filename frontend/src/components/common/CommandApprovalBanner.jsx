@@ -3,6 +3,7 @@ import { X, Terminal } from '../icons';
 import { usePendingCommands } from '../../contexts/PendingCommandsContext';
 import { useEffect, useState, useRef, useCallback } from 'react';
 import commandSettingsService from '../../services/commandSettingsService';
+import { timeOf } from '../../utils/formatters';
 
 const CommandApprovalToast = () => {
     const navigate = useNavigate();
@@ -37,7 +38,9 @@ const CommandApprovalToast = () => {
             gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.2);
             osc.start(ctx.currentTime);
             osc.stop(ctx.currentTime + 0.2);
-        } catch (e) { }
+        } catch {
+            // No audio (autoplay policy, no AudioContext): the banner is enough.
+        }
     }, []);
 
     // Handle visibility
@@ -63,7 +66,8 @@ const CommandApprovalToast = () => {
             return;
         }
 
-        const startTime = new Date(latestCommand.created_at).getTime();
+        // created_at is UTC without a zone: read as local time it was off by the UTC offset.
+        const startTime = timeOf(latestCommand.created_at) ?? Date.now();
         // Use command-specific timeout if available, otherwise use global setting
         const commandTimeout = latestCommand.timeout_seconds || timeoutSec;
         const totalMs = commandTimeout * 1000;

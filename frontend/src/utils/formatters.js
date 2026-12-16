@@ -112,3 +112,23 @@ export const formatCardType = (type) => {
   };
   return labels[type] || type;
 };
+
+// Server timestamps without a zone are UTC.
+const ZONE_RE = /(Z|[+-]\d\d:?\d\d)$/i;
+
+/** A Date from a server timestamp ("2026-12-14 20:52:00" is UTC), or null. */
+export function parseServerDate(value) {
+  if (value === null || value === undefined || value === '') return null;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
+  let s = String(value).trim().replace(' ', 'T');
+  if (/^\d{4}-\d\d-\d\d$/.test(s)) s += 'T00:00:00';
+  const d = new Date(ZONE_RE.test(s) ? s : `${s}Z`);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** Milliseconds since the epoch, or null. */
+export function timeOf(value) {
+  const d = parseServerDate(value);
+  return d ? d.getTime() : null;
+}
+
