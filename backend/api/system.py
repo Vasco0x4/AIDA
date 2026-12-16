@@ -3,12 +3,9 @@ System status and information endpoints
 """
 import sys
 import time
-import subprocess
-import platform
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from sqlalchemy import text
-from pydantic import BaseModel
 import fastapi
 
 from database import get_db
@@ -563,74 +560,3 @@ async def get_tool_usage_stats(
         by_assessment=by_assessment,
         unknown_tools=unknown_tools
     )
-
-
-class OpenFolderRequest(BaseModel):
-    """Request body for opening a folder"""
-    path: str
-
-
-@router.post("/open-folder")
-async def open_folder(request: OpenFolderRequest):
-    """
-    Open a folder in the native file manager (Finder on macOS)
-    
-    This is used by the frontend to open the Exegol workspaces folder
-    """
-    import os
-
-    folder_path = request.path
-
-    # Security: Only allow opening paths under known safe directories
-    home_dir = os.path.expanduser("~")
-    allowed_prefixes = [
-        f"{home_dir}/.exegol/workspaces",
-        "/workspace",
-        settings.CONTAINER_WORKSPACE_BASE
-    ]
-    
-    is_allowed = any(folder_path.startswith(prefix) for prefix in allowed_prefixes)
-    
-    if not is_allowed:
-        raise fastapi.HTTPException(
-            status_code=403,
-            detail=f"Access denied: Cannot open paths outside of allowed directories"
-        )
-    
-    # Check if path exists (on host or just return success for container paths)
-    if folder_path.startswith("/workspace"):
-        # Container path - just return info, user will access via mounted volume
-        return {
-            "success": True,
-            "message": f"Container path: {folder_path}",
-            "note": "This path is inside the Exegol container"
-        }
-    
-    if not os.path.exists(folder_path):
-        raise fastapi.HTTPException(
-            status_code=404,
-            detail=f"Path does not exist: {folder_path}"
-        )
-    
-    try:
-        # Open folder based on OS
-        current_os = platform.system()
-        
-        if current_os == "Darwin":  # macOS
-            subprocess.Popen(["open", folder_path])
-        elif current_os == "Windows":
-            subprocess.Popen(["explorer", folder_path])
-        else:  # Linux
-            subprocess.Popen(["xdg-open", folder_path])
-        
-        return {
-            "success": True,
-            "message": f"Opened folder: {folder_path}",
-            "path": folder_path
-        }
-    except Exception as e:
-        raise fastapi.HTTPException(
-            status_code=500,
-            detail=f"Failed to open folder: {str(e)}"
-        )
-

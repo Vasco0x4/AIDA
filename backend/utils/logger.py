@@ -109,10 +109,10 @@ def setup_logging(
         log_path = Path(log_dir)
         log_path.mkdir(exist_ok=True)
 
-    # When both file and console logging are disabled (e.g. MCP mode), silence all
+    # When both file and console logging are disabled (e.g. the tests), silence all
     # output by replacing any handlers basicConfig would add with a NullHandler.
     # Without this, basicConfig unconditionally attaches a StreamHandler(stderr)
-    # which leaks structured log lines into the terminal via Kimi Code CLI / Claude Code.
+    # which leaks structured log lines into the terminal.
     if not enable_file_logging and not enable_console_logging:
         root_logger = logging.getLogger()
         root_logger.handlers = []

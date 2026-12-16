@@ -5,7 +5,7 @@ import api from './api';
  * Client for the AIDA host helper (tools/helper.py).
  * The helper is a small local HTTP service running on the host (not Docker)
  * that performs actions the browser cannot: opening folders in the file
- * explorer and launching aida.py in a new terminal window.
+ * explorer and running `aida run` in a new terminal window.
  *
  * /open and /launch need the helper's token (X-AIDA-Helper-Token), which the
  * backend gives to signed-in users: the containers can reach the helper too,
@@ -93,26 +93,20 @@ export const shellQuote = (value) => {
 };
 
 /**
- * Command each launch mode runs (what the helper opens a terminal with).
- *   agent — Claude Code inside the assessment's own container (`aida run`)
- *   cli   — an AI CLI installed on this machine (`aida --assessment`)
+ * What the helper opens a terminal with: Claude Code inside the assessment's
+ * own container.
  */
-export const launchCommand = (assessmentName, mode = 'agent') => (
-    mode === 'agent'
-        ? `aida run ${shellQuote(assessmentName)}`
-        : `aida --assessment ${shellQuote(assessmentName)}`
-);
+export const launchCommand = (assessmentName) => `aida run ${shellQuote(assessmentName)}`;
 
 /**
- * Open a terminal window on the host running `launchCommand(name, mode)`.
+ * Open a terminal window on the host running `launchCommand(name)`.
  * Throws if the helper is unreachable or returns a non-2xx status.
  *
  * @param {string} assessmentName
- * @param {'agent'|'cli'} [mode='cli']
  * @returns {Promise<{success: boolean, error?: string}>}
  */
-export const launchAidaOnHost = async (assessmentName, mode = 'cli') => {
-    const body = { assessment_name: assessmentName, mode };
+export const launchAidaOnHost = async (assessmentName) => {
+    const body = { assessment_name: assessmentName, mode: 'agent' };
     const response = await postToHelper('/launch', body, 5000);
     return response.data;
 };

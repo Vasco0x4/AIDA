@@ -4,11 +4,10 @@ AIDA Host Helper — small local HTTP helper running on the host (not Docker).
 
 Provides three actions to the AIDA frontend:
   POST /open    {path}                    → open a folder in the host file explorer
-  POST /launch  {assessment_name, mode,   → open a terminal running, for mode
-                 session_id?}
-                                            "agent": aida run <name> (Claude Code
-                                            in the assessment's container), for
-                                            "cli" (default): aida --assessment <name>
+  POST /launch  {assessment_name, mode?,  → open a terminal running
+                 session_id?}               aida run <name> (Claude Code in the
+                                            assessment's container); mode, if
+                                            given, must be "agent"
   GET  /status                            → liveness check (no system info)
 
 Security model
@@ -41,8 +40,8 @@ Defenses applied:
   - Strict regex on assessment_name — alphanumerics, spaces, dashes,
     underscores, dots only. Defense in depth on top of shlex quoting.
     The UI shows the command to copy for names it rejects.
-  - mode picks one of two fixed command lines; nothing else from the
-    request reaches the shell.
+  - one fixed command line (`aida run`); nothing else from the request
+    reaches the shell but the validated name and session id.
   - shlex.quote on every shell argument and proper AppleScript escaping
     so quoting can never let attacker-controlled strings break out.
   - subprocess.run(check=True) for AppleScript so a broken script returns
@@ -101,13 +100,12 @@ TOKEN = load_token()
 # Conservative — matches assessment names that the backend already accepts.
 ASSESSMENT_NAME_RE = re.compile(r"^[A-Za-z0-9 _\-.]{1,128}$")
 
-# A web console session to continue in the terminal (`aida run --session`).
+# An existing agent session to reopen (`aida run --session`).
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
 
 # What /launch can run, by mode: argv after the `aida` command.
 LAUNCH_MODES = {
     "agent": lambda name: ["run", name],            # Claude Code in the assessment's container
-    "cli": lambda name: ["--assessment", name],     # AI CLI installed on this machine
 }
 
 
@@ -280,10 +278,10 @@ class HelperHandler(http.server.BaseHTTPRequestHandler):
             self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(e)}, origin=origin)
 
     def _handle_launch(self, origin: str):
-        """Open a new terminal window running `aida run` or `aida --assessment`."""
+        """Open a new terminal window running `aida run`."""
         body = self._read_body()
         assessment_name = body.get("assessment_name", "")
-        mode = body.get("mode", "cli")
+        mode = body.get("mode", "agent")
 
         if not isinstance(assessment_name, str) or not ASSESSMENT_NAME_RE.fullmatch(assessment_name):
             self.send_json(

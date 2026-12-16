@@ -102,9 +102,9 @@ def test_bad_session_ids_are_refused(url, launched, body):
     assert launched == []
 
 
-def test_default_mode_runs_the_host_cli(url, launched):
+def test_default_mode_runs_aida_run(url, launched):
     assert post(url, {"assessment_name": "target"})[0] == 200
-    assert shlex.split(launched[0].split(" && ")[1])[1:] == ["--assessment", "target"]
+    assert shlex.split(launched[0].split(" && ")[1])[1:] == ["run", "target"]
 
 
 @pytest.mark.parametrize("name", [
@@ -116,7 +116,7 @@ def test_unsafe_names_are_refused(url, launched, name):
     assert launched == []
 
 
-@pytest.mark.parametrize("mode", ["shell", "agent; id", None, ["agent"]])
+@pytest.mark.parametrize("mode", ["cli", "shell", "agent; id", None, ["agent"]])
 def test_unknown_modes_are_refused(url, launched, mode):
     assert post(url, {"assessment_name": "target", "mode": mode})[0] == 400
     assert launched == []

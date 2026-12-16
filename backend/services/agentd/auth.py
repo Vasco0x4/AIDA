@@ -1,10 +1,10 @@
 """
-Who may use the aida-agentd channel and /api/agentd/command-log.
+Who may use /api/agentd/command-log (aida-hook, in the agent containers).
 
 - only clients with a private address, like the LLM gateway: agent containers
   reach the backend over their assessment's Docker bridge;
 - never through the reverse proxy: Nginx sets X-Real-IP / X-Forwarded-For on
-  what it forwards (and blocks /api/agentd/ anyway), aida-agentd never does;
+  what it forwards (and blocks /api/agentd/ anyway), aida-hook never does;
 - with an agent-scope MCP key bound to an assessment (``AIDA_AGENT_KEY``),
   whose owner is active. The connection is tied to that assessment.
 
