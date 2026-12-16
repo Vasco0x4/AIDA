@@ -1,7 +1,4 @@
 {
-  "permissions": {
-    "deny": ["WebSearch"]
-  },
   "skipWebFetchPreflight": true,
   "allowManagedHooksOnly": true,
   "env": {
