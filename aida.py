@@ -1767,9 +1767,36 @@ def agent_shell(assessment):
     os.execvp("docker", ["docker", "exec", "-it", "-u", AGENT_USER, container, "bash", "-l"])
 
 
+def _orphan_container_request(container: str, remove: bool) -> dict:
+    """Stop or remove an agent container whose assessment no longer exists.
+
+    With the names aida-runner gives them: <prefix><id>, <prefix>net-<id>
+    (the backend is attached to it) and <prefix>claude-<id>.
+    """
+    if not remove:
+        _docker("stop", container)
+        return {}
+    assessment_id = container[len(AGENT_CONTAINER_PREFIX):]
+    network = f"{AGENT_CONTAINER_PREFIX}net-{assessment_id}"
+    volume = f"{AGENT_CONTAINER_PREFIX}claude-{assessment_id}"
+    _docker("rm", "-f", container)
+    errors = []
+    if _docker_ok("network", "inspect", network):
+        _docker("network", "disconnect", "-f", network, BACKEND_CONTAINER, check=False)
+        result = _docker("network", "rm", network, check=False)
+        if result.returncode != 0:
+            errors.append(f"{network}: {result.stderr.strip()}")
+    if _docker_ok("volume", "inspect", volume):
+        result = _docker("volume", "rm", volume, check=False)
+        if result.returncode != 0:
+            errors.append(f"{volume}: {result.stderr.strip()}")
+    return {"errors": errors}
+
+
 def _container_request(assessment: str, remove: bool) -> None:
     """DELETE .../agent/container: the backend revokes the assessment's gateway
-    tokens first, then aida-runner stops (or removes) the container."""
+    tokens first, then aida-runner stops (or removes) the container. If the
+    assessment was deleted, Docker stops (or removes) it here."""
     container = _find_agent_container(assessment)
     assessment_id = container[len(AGENT_CONTAINER_PREFIX):]
     backend_url = os.getenv("BACKEND_API_URL", DEFAULT_BACKEND)
@@ -1778,7 +1805,11 @@ def _container_request(assessment: str, remove: bool) -> None:
         result = _agent_api("DELETE", backend_url, token, f"/assessments/{assessment_id}/agent/container",
                             params={"remove": "true"} if remove else None, timeout=120.0)
     except AgentApiError as exc:
-        _agent_api_failure(exc, assessment)
+        if exc.status == 404 and exc.code == "not_found":
+            # Its assessment was deleted: nothing left to revoke, Docker does it.
+            result = _orphan_container_request(container, remove)
+        else:
+            _agent_api_failure(exc, assessment)
     for error in result.get("errors") or []:
         console.print(f"[yellow]⚠ {error}[/yellow]")
     console.print(f"[green]✓[/green] {'Removed' if remove else 'Stopped'} [cyan]{container}[/cyan]\n")
