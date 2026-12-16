@@ -180,7 +180,7 @@ cmd_doctor() {
     if docker compose version >/dev/null 2>&1; then
         ok "Docker Compose $(docker compose version --short 2>/dev/null)"
     else
-        ko "Docker Compose v2 is missing" "Linux: sudo apt install docker-compose-plugin"
+        ko "Docker Compose v2 is missing" "Linux: $(compose_install_hint)"
     fi
 
     # Containers
