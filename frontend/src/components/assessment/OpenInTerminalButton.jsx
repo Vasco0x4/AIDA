@@ -20,7 +20,7 @@ const OpenInTerminalButton = ({ assessmentName, containerName, onChangeContainer
   const [error, setError] = useState(null);
   const [copied, setCopied] = useState(false);
   const ref = useRef(null);
-  const command = launchCommand(assessmentName, 'agent');
+  const command = launchCommand(assessmentName);
 
   useEffect(() => {
     if (state === 'idle' || state === 'opening') return undefined;
@@ -51,7 +51,7 @@ const OpenInTerminalButton = ({ assessmentName, containerName, onChangeContainer
     }
     setState('opening');
     try {
-      const data = await launchAidaOnHost(assessmentName, 'agent');
+      const data = await launchAidaOnHost(assessmentName);
       if (data.success) {
         setState('opened');
         return;

@@ -89,12 +89,12 @@ services:
       # One-time code required to create the first admin account. start.sh
       # generates it; if empty, the backend makes one and prints it in its logs.
       AIDA_SETUP_CODE: ${AIDA_SETUP_CODE:-}
-      # Agent containers of the web console are made by aida-runner (below),
+      # The agent containers are made by aida-runner (below),
       # reached through its socket, with the AIDA_RUNNER_SECRET from backend/.env.
       AIDA_RUNNER_URL: unix:/run/aida-runner/runner.sock
     ports:
-      # Published on localhost only: the CLI and MCP server on this machine use
-      # it. Other machines go through Caddy (https://<host>:31337/api, /mcp).
+      # Published on localhost only: the aida command on this machine uses it.
+      # Other machines go through Caddy (https://<host>:31337/api, /mcp).
       # The containers reach the backend anyway (that's intended: /mcp, /llm).
       - "127.0.0.1:8000:8000"
     volumes:
@@ -197,7 +197,7 @@ services:
     stdin_open: true
     volumes:
       # workspace_service.py discovers this path via docker inspect, so
-      # aida.py can map assessment folders back to the host.
+      # the UI can open assessment folders on the host (tools/helper.py).
       - ${HOME}/.aida/workspaces:/workspace
     networks:
       - pentest-network

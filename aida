@@ -6,8 +6,6 @@
 #       manage the platform (shell, needs only Docker)
 #   aida run | shell | ps | rm | stop <assessment>
 #       per-assessment agent containers (aida.py)
-#   aida --assessment <name> [...]
-#       legacy launcher for an AI CLI installed on this machine (aida.py, unsupported)
 # ==============================================================================
 
 set -euo pipefail
@@ -92,10 +90,6 @@ cmd_status() {
     section "AIDA status"
     local name desc color
     for name in "${SERVICE_CONTAINERS[@]}"; do
-        if [[ "$name" == aida-pentest && "$(cat "$AIDA_STATE_DIR/container-preference" 2>/dev/null || true)" == exegol ]]; then
-            printf "  %-18s %s\n" "$name" "${DIM}not used (Exegol selected)${NC}"
-            continue
-        fi
         desc=$(describe_container "$name")
         case "$desc" in
             "running"|"running (healthy)") color=$GREEN ;;
@@ -186,10 +180,6 @@ cmd_doctor() {
     # Containers
     local name desc
     for name in "${SERVICE_CONTAINERS[@]}"; do
-        if [[ "$name" == aida-pentest && "$(cat "$AIDA_STATE_DIR/container-preference" 2>/dev/null || true)" == exegol ]]; then
-            info "$name not used (Exegol selected)"
-            continue
-        fi
         desc=$(describe_container "$name")
         case "$desc" in
             "running"|"running (healthy)") ok "$name $desc" ;;
@@ -384,5 +374,10 @@ case "$cmd" in
     doctor)  cmd_doctor ;;
     trust)   cmd_trust ;;
     reset-password|reset_password|resetpw) shift; cmd_reset_password "${1:-}" ;;
+    -a|--assessment|--assessment=*)
+        # The launcher for an AI CLI installed on this machine was removed.
+        name="${1#--assessment=}"
+        [[ "$name" == -* ]] && name="${2:-<assessment>}"
+        die "aida --assessment is gone: run aida run \"$name\" (Claude Code in the assessment's own container)." ;;
     *)       run_python "$@" ;;
 esac

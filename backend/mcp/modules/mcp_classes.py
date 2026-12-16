@@ -27,28 +27,6 @@ log = logger  # Alias for backward compatibility
 class AidaMCPService:
     """AIDA MCP service with backend integration and container management"""
 
-    @staticmethod
-    def _read_session_file() -> Optional[str]:
-        """Read cached token from .aida/api-key or .aida/session.
-
-        Checks api-key first (long-lived, 1 year) then falls back to
-        the short-lived session token written by aida.py.
-
-        Path resolution: this file is at AIDA/backend/mcp/modules/mcp_classes.py
-        so parents[3] = AIDA root.
-        """
-        aida_root = Path(__file__).resolve().parents[3]
-        for filename in ("api-key", "session"):
-            try:
-                path = aida_root / ".aida" / filename
-                if path.exists():
-                    token = path.read_text().strip()
-                    if token:
-                        return token
-            except OSError:
-                pass
-        return None
-
     def __init__(
         self,
         backend_url: str = None,
@@ -57,11 +35,10 @@ class AidaMCPService:
         container: Optional[str] = None,
     ):
         """
-        Over stdio there is one service per MCP client process. Over HTTP the
-        backend keeps one per API key (see mcp_http_app.py) and passes:
+        The backend keeps one service per API key (see mcp_http_app.py) and
+        passes:
 
-        - ``token``: JWT of the key's owner, used for the backend REST calls
-          (otherwise read from AIDA_TOKEN or the launcher's .aida files).
+        - ``token``: JWT of the key's owner, used for the backend REST calls.
         - ``pinned_assessment``: ``{"id", "name"}`` for keys bound to one
           assessment (agent keys). It is loaded from the start and the
           handlers refuse to load, list or create any other.
@@ -71,7 +48,7 @@ class AidaMCPService:
         # Load backend URL from environment or use default
         import os
         self.backend_url = backend_url or os.getenv("BACKEND_API_URL", "http://localhost:8000/api")
-        self.token: Optional[str] = token or os.getenv("AIDA_TOKEN") or self._read_session_file()
+        self.token: Optional[str] = token
         self.pinned_assessment_id: Optional[int] = None
         self.pinned_assessment_name: Optional[str] = None
         self.current_assessment_id: Optional[int] = None

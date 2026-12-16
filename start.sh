@@ -223,10 +223,9 @@ check_port 8000 "backend API"
 # Images
 # ==============================================================================
 
-# Exegol users run their own container; don't start ours.
+# The services to download and start.
 SERVICES=()
 while IFS= read -r svc; do
-    [[ "$svc" == "aida-pentest" && "$(cat .aida/container-preference 2>/dev/null || true)" == "exegol" ]] && continue
     SERVICES+=("$svc")
 done < <(compose config --services)
 

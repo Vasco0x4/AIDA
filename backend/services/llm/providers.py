@@ -1,9 +1,9 @@
 """
 Provider profiles for the LLM gateway.
 
-Every provider here speaks the Anthropic Messages format, which is what the
-agents' Claude Agent runtime sends. Base URLs are given WITHOUT /v1: the
-gateway (like Claude Code itself) appends /v1/messages.
+Every provider here speaks the Anthropic Messages format, which is what
+Claude Code, the agent in each assessment's container, sends. Base URLs are
+given WITHOUT /v1: the gateway (like Claude Code itself) appends /v1/messages.
 """
 import re
 from dataclasses import dataclass

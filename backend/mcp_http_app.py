@@ -8,9 +8,9 @@ Uses ``StreamableHTTPSessionManager`` in stateful mode (see
 One client context per API key
 ------------------------------
 The tool handlers keep per-client state on an ``AidaMCPService``: the loaded
-assessment, the bearer token for the backend REST calls, caches. Over stdio
-there is one process per client; over HTTP every client shares this backend
-process, so each API key gets its own service (``_clients``):
+assessment, the bearer token for the backend REST calls, caches. Every client
+shares this backend process, so each API key gets its own service
+(``_clients``):
 
 - two agents (`aida run`) on two assessments run side by side without
   seeing each other's assessment;

@@ -1,10 +1,9 @@
 """
 System prompt of an agent running in an assessment's container.
 
-Built by the backend for every session (web console and terminal): the base
-prompt (prompts/PrePrompt.txt, or PrePrompt-ASVS.txt for an ASVS
-assessment), then what the agent must know about its container. This used
-to be aida.py's build_agent_preprompt().
+Built by the backend for every session `aida run` opens: the base prompt
+(prompts/PrePrompt.txt, or PrePrompt-ASVS.txt / PrePrompt-Chatbot.txt for
+those methodologies), then what the agent must know about its container.
 """
 from pathlib import Path
 from typing import Optional

@@ -1,5 +1,5 @@
 """
-An assessment's agent container, for the web console (admin only):
+An assessment's agent container, for `aida run` (admin only):
 
     GET    /api/assessments/{id}/agent/container
     POST   /api/assessments/{id}/agent/container[?recreate=true]   create or start
